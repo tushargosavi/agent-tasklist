@@ -43,6 +43,57 @@
   <main class="workspace" id="app-root">
     <div id="banner" class="banner hidden" role="alert"></div>
 
+    <section id="filter-bar" class="filter-bar" aria-label="Issue filters">
+      <div class="filter-row">
+        <input type="search" id="filter-q" class="filter-input filter-search" placeholder="Search title or description…" aria-label="Search issues" />
+        <select id="filter-state" class="filter-input" aria-label="Filter by state">
+          <option value="">All states</option>
+          <option value="open">open</option>
+          <option value="processing">processing</option>
+          <option value="review">review</option>
+          <option value="done">done</option>
+          <option value="closed">closed</option>
+        </select>
+        <select id="filter-priority" class="filter-input" aria-label="Filter by priority">
+          <option value="">All priorities</option>
+          <option value="0">P0 (Critical)</option>
+          <option value="1">P1 (High)</option>
+          <option value="2">P2 (Normal)</option>
+          <option value="3">P3 (Low)</option>
+          <option value="4">P4</option>
+          <option value="5">P5 (Backlog)</option>
+        </select>
+        <input type="text" id="filter-type" class="filter-input" list="issue-type-options" placeholder="Type (e.g. bug)" aria-label="Filter by type" />
+        <datalist id="issue-type-options">
+          <option value="task"></option>
+          <option value="bug"></option>
+          <option value="feature"></option>
+          <option value="epic"></option>
+          <option value="chore"></option>
+          <option value="docs"></option>
+          <option value="question"></option>
+        </datalist>
+        <input type="text" id="filter-tag" class="filter-input" placeholder="Tag" aria-label="Filter by tag" />
+        <input type="text" id="filter-assignee" class="filter-input" placeholder="Assignee" aria-label="Filter by assignee" />
+        <label class="filter-check">
+          <input type="checkbox" id="filter-unassigned" />
+          <span>Unassigned</span>
+        </label>
+      </div>
+
+      <details class="advanced-filters">
+        <summary>Advanced filters (PR, session, machine, metadata)</summary>
+        <div class="filter-row advanced-row">
+          <input type="text" id="filter-pr" class="filter-input" placeholder="PR ID (e.g. #42)" aria-label="Filter by PR ID" />
+          <input type="text" id="filter-session" class="filter-input" placeholder="Session ID" aria-label="Filter by session ID" />
+          <input type="text" id="filter-machine" class="filter-input" placeholder="Machine name" aria-label="Filter by machine name" />
+          <input type="text" id="filter-meta" class="filter-input filter-meta" placeholder="Metadata (k=v,k2=v2 or key)" aria-label="Filter by metadata" />
+        </div>
+      </details>
+
+      <div id="active-filters" class="active-filters hidden" aria-label="Active filters"></div>
+    </section>
+
     <div class="summary-bar" id="summary-bar">
       <span id="issue-count">0 issues</span>
     </div>

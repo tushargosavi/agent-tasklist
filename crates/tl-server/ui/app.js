@@ -14,6 +14,19 @@
     view: localStorage.getItem(STORAGE_VIEW) === "table" ? "table" : "board",
     sortKey: "priority",
     sortDir: "asc",
+    filters: {
+      q: "",
+      state: "",
+      priority: "",
+      issue_type: "",
+      tag: "",
+      assignee: "",
+      unassigned: false,
+      pr_id: "",
+      session_id: "",
+      machine_name: "",
+      meta: "",
+    },
   };
 
   // Elements
@@ -36,6 +49,22 @@
   const authError = document.getElementById("auth-error");
   const authClear = document.getElementById("auth-clear");
   const authClose = document.getElementById("auth-close");
+
+  const filterInputs = {
+    q: document.getElementById("filter-q"),
+    state: document.getElementById("filter-state"),
+    priority: document.getElementById("filter-priority"),
+    issue_type: document.getElementById("filter-type"),
+    tag: document.getElementById("filter-tag"),
+    assignee: document.getElementById("filter-assignee"),
+    unassigned: document.getElementById("filter-unassigned"),
+    pr_id: document.getElementById("filter-pr"),
+    session_id: document.getElementById("filter-session"),
+    machine_name: document.getElementById("filter-machine"),
+    meta: document.getElementById("filter-meta"),
+  };
+  const activeFiltersEl = document.getElementById("active-filters");
+  let filterDebounceTimer = null;
 
   function el(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
@@ -140,7 +169,121 @@
     await loadIssues();
   }
 
+  function buildIssuesQuery() {
+    const f = state.filters;
+    const qs = new URLSearchParams({ limit: "500" });
+    if (f.state) {
+      qs.set("state", f.state);
+    } else {
+      qs.set("include_closed", "true");
+    }
+    if (f.q.trim()) qs.set("q", f.q.trim());
+    if (f.priority !== "") qs.set("priority", f.priority);
+    if (f.issue_type.trim()) qs.set("issue_type", f.issue_type.trim());
+    if (f.tag.trim()) qs.set("tag", f.tag.trim());
+    if (f.unassigned) {
+      qs.set("unassigned", "true");
+    } else if (f.assignee.trim()) {
+      qs.set("assignee", f.assignee.trim());
+    }
+    if (f.pr_id.trim()) qs.set("pr_id", f.pr_id.trim());
+    if (f.session_id.trim()) qs.set("session_id", f.session_id.trim());
+    if (f.machine_name.trim()) qs.set("machine_name", f.machine_name.trim());
+    if (f.meta.trim()) qs.set("meta", f.meta.trim());
+    return qs;
+  }
+
+  function renderFilterChips() {
+    activeFiltersEl.innerHTML = "";
+    const f = state.filters;
+    const chips = [];
+    const addChip = (label, clearFn) => chips.push({ label, clearFn });
+
+    if (f.q.trim()) addChip(`q="${f.q.trim()}"`, () => { f.q = ""; filterInputs.q.value = ""; });
+    if (f.state) addChip(`state=${f.state}`, () => { f.state = ""; filterInputs.state.value = ""; });
+    if (f.priority !== "") addChip(`priority=P${f.priority}`, () => { f.priority = ""; filterInputs.priority.value = ""; });
+    if (f.issue_type.trim()) addChip(`type=${f.issue_type.trim()}`, () => { f.issue_type = ""; filterInputs.issue_type.value = ""; });
+    if (f.tag.trim()) addChip(`tag=${f.tag.trim()}`, () => { f.tag = ""; filterInputs.tag.value = ""; });
+    if (f.unassigned) addChip("unassigned", () => { f.unassigned = false; filterInputs.unassigned.checked = false; filterInputs.assignee.disabled = false; });
+    else if (f.assignee.trim()) addChip(`assignee=${f.assignee.trim()}`, () => { f.assignee = ""; filterInputs.assignee.value = ""; });
+    if (f.pr_id.trim()) addChip(`pr=${f.pr_id.trim()}`, () => { f.pr_id = ""; filterInputs.pr_id.value = ""; });
+    if (f.session_id.trim()) addChip(`session=${f.session_id.trim()}`, () => { f.session_id = ""; filterInputs.session_id.value = ""; });
+    if (f.machine_name.trim()) addChip(`machine=${f.machine_name.trim()}`, () => { f.machine_name = ""; filterInputs.machine_name.value = ""; });
+    if (f.meta.trim()) addChip(`meta=${f.meta.trim()}`, () => { f.meta = ""; filterInputs.meta.value = ""; });
+
+    if (chips.length === 0) {
+      activeFiltersEl.classList.add("hidden");
+      return;
+    }
+
+    activeFiltersEl.classList.remove("hidden");
+    for (const c of chips) {
+      activeFiltersEl.append(
+        el(
+          "span",
+          { class: "filter-chip" },
+          c.label,
+          el(
+            "button",
+            {
+              type: "button",
+              "aria-label": `Remove filter ${c.label}`,
+              onClick: () => {
+                c.clearFn();
+                loadIssues();
+              },
+            },
+            "×"
+          )
+        )
+      );
+    }
+
+    activeFiltersEl.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-ghost",
+          onClick: () => {
+            clearAllFilters();
+            loadIssues();
+          },
+        },
+        "Clear all"
+      )
+    );
+  }
+
+  function clearAllFilters() {
+    Object.assign(state.filters, {
+      q: "",
+      state: "",
+      priority: "",
+      issue_type: "",
+      tag: "",
+      assignee: "",
+      unassigned: false,
+      pr_id: "",
+      session_id: "",
+      machine_name: "",
+      meta: "",
+    });
+    for (const [k, input] of Object.entries(filterInputs)) {
+      if (k === "unassigned") input.checked = false;
+      else input.value = "";
+    }
+    filterInputs.assignee.disabled = false;
+  }
+
+  function applyQuickFilter(key, val) {
+    state.filters[key] = val;
+    if (filterInputs[key]) filterInputs[key].value = val;
+    loadIssues();
+  }
+
   async function loadIssues() {
+    renderFilterChips();
     if (!state.projectId) {
       state.issues = [];
       render();
@@ -148,7 +291,7 @@
     }
     showBanner("");
     try {
-      const qs = new URLSearchParams({ include_closed: "true", limit: "500" });
+      const qs = buildIssuesQuery();
       state.issues = await apiFetch(
         `/projects/${encodeURIComponent(state.projectId)}/issues?${qs}`
       );
@@ -269,8 +412,34 @@
             { class: "card-meta" },
             issue.assignee ? el("span", {}, `@${issue.assignee}`) : null,
             renderPrElement(issue),
-            ...(issue.tags || []).map((t) => el("span", { class: "tag-pill" }, t)),
-            ...metaEntries.map(([k, v]) => el("span", { class: "badge" }, `${k}=${v}`))
+            ...(issue.tags || []).map((t) =>
+              el(
+                "span",
+                {
+                  class: "tag-pill clickable-pill",
+                  title: `Filter by tag ${t}`,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    applyQuickFilter("tag", t);
+                  },
+                },
+                t
+              )
+            ),
+            ...metaEntries.map(([k, v]) =>
+              el(
+                "span",
+                {
+                  class: "badge clickable-pill",
+                  title: `Filter by ${k}=${v}`,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    applyQuickFilter("meta", `${k}=${v}`);
+                  },
+                },
+                `${k}=${v}`
+              )
+            )
           )
         );
       });
@@ -411,6 +580,32 @@
       }
       renderTable();
     });
+  });
+
+  // Filter listeners
+  function scheduleFilterReload() {
+    clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = setTimeout(() => loadIssues(), 220);
+  }
+
+  for (const key of ["q", "issue_type", "tag", "assignee", "pr_id", "session_id", "machine_name", "meta"]) {
+    filterInputs[key].addEventListener("input", (e) => {
+      state.filters[key] = e.target.value;
+      scheduleFilterReload();
+    });
+  }
+
+  for (const key of ["state", "priority"]) {
+    filterInputs[key].addEventListener("change", (e) => {
+      state.filters[key] = e.target.value;
+      loadIssues();
+    });
+  }
+
+  filterInputs.unassigned.addEventListener("change", (e) => {
+    state.filters.unassigned = e.target.checked;
+    filterInputs.assignee.disabled = e.target.checked;
+    loadIssues();
   });
 
   // Expose state/hooks for subsequent UI extensions
