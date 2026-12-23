@@ -1,4 +1,4 @@
-use crate::models::{IssueState, IssueType, RelationType};
+use crate::models::{ApiTokenInfo, IssueState, IssueType, RelationType, TokenScope};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -150,4 +150,20 @@ pub struct SetMetadataRequest {
 pub struct HealthResponse {
     pub status: String,
     pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTokenRequest {
+    pub name: String,
+    #[serde(default)]
+    pub scope: TokenScope,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTokenResponse {
+    #[serde(flatten)]
+    pub info: ApiTokenInfo,
+    pub token: String,
 }

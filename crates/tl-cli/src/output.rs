@@ -181,6 +181,34 @@ pub fn print_metadata(issue_id: &str, metadata: &BTreeMap<String, String>) {
     println!("{table}");
 }
 
+pub fn print_tokens(tokens: &[ApiTokenInfo]) {
+    if tokens.is_empty() {
+        println!("No scoped API tokens found.");
+        return;
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_BORDERS_ONLY)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec!["ID", "NAME", "PREFIX", "SCOPE", "AGENT", "STATUS"]);
+    for t in tokens {
+        let status = if t.revoked_at.is_some() {
+            "revoked"
+        } else {
+            "active"
+        };
+        table.add_row(vec![
+            t.id.clone(),
+            t.name.clone(),
+            t.token_prefix.clone(),
+            t.scope.to_string(),
+            t.agent_name.clone().unwrap_or_else(|| "-".to_string()),
+            status.to_string(),
+        ]);
+    }
+    println!("{table}");
+}
+
 fn format_state(state: IssueState) -> String {
     match state {
         IssueState::Open => state.to_string().blue().to_string(),

@@ -1,5 +1,5 @@
 use clap::{Args, Parser, Subcommand};
-use tl_core::{IssueState, IssueType};
+use tl_core::{IssueState, IssueType, TokenScope};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -166,6 +166,12 @@ pub enum Commands {
         /// Stream events across all projects instead of only the active project
         #[arg(long)]
         all_projects: bool,
+    },
+
+    /// Manage scoped API tokens (requires admin token)
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
     },
 
     /// Print a ready-to-paste AGENTS.md snippet for AI agents using `tl`
@@ -477,6 +483,30 @@ pub enum MetaAction {
     #[command(alias = "ls")]
     List {
         /// Issue ID
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenAction {
+    /// Create a new scoped API token (plaintext shown once)
+    Create {
+        /// Unique token name
+        name: String,
+        /// Scope: read, write (default), or admin
+        #[arg(long, default_value = "write")]
+        scope: TokenScope,
+        /// Optional agent identity associated with this token
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// List all API tokens
+    #[command(alias = "ls")]
+    List,
+    /// Revoke an API token by ID or name
+    #[command(aliases = ["rm", "delete"])]
+    Revoke {
+        /// Token ID or name
         id: String,
     },
 }

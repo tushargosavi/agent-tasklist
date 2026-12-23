@@ -323,6 +323,37 @@ impl ApiClient {
         Self::decode(resp).await
     }
 
+    pub async fn create_token(&self, req: &CreateTokenRequest) -> Result<CreateTokenResponse> {
+        let resp = self
+            .http
+            .post(self.url("/tokens"))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn list_tokens(&self) -> Result<Vec<ApiTokenInfo>> {
+        let resp = self
+            .http
+            .get(self.url("/tokens"))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn revoke_token(&self, id_or_name: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/tokens/{}", id_or_name)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::check_empty(resp).await
+    }
+
     pub async fn watch_events(
         &self,
         project: Option<&str>,

@@ -1,6 +1,7 @@
 pub mod events;
 pub mod issues;
 pub mod projects;
+pub mod tokens;
 
 use crate::AppState;
 use axum::routing::{delete, get, post, put};
@@ -41,4 +42,9 @@ pub fn api_router() -> Router<AppState> {
         .route("/issues/{id}/meta", put(issues::set_metadata))
         .route("/issues/{id}/meta/{key}", delete(issues::delete_metadata))
         .route("/events", get(events::stream_events))
+        .route(
+            "/tokens",
+            post(tokens::create_token).get(tokens::list_tokens),
+        )
+        .route("/tokens/{id}", delete(tokens::revoke_token))
 }

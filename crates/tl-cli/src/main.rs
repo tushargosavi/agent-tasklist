@@ -643,6 +643,43 @@ async fn run() -> Result<()> {
             client.watch_events(project, args.json).await?;
         }
 
+        Commands::Token { action } => match action {
+            TokenAction::Create { name, scope, agent } => {
+                let created = client
+                    .create_token(&CreateTokenRequest {
+                        name,
+                        scope,
+                        agent_name: agent,
+                    })
+                    .await?;
+                if args.json {
+                    print_json(&created)?;
+                } else {
+                    println!(
+                        "Created token '{}' (id: {}, scope: {})",
+                        created.info.name, created.info.id, created.info.scope
+                    );
+                    println!("Token (save now — shown only once): {}", created.token);
+                }
+            }
+            TokenAction::List => {
+                let tokens = client.list_tokens().await?;
+                if args.json {
+                    print_json(&tokens)?;
+                } else {
+                    output::print_tokens(&tokens);
+                }
+            }
+            TokenAction::Revoke { id } => {
+                client.revoke_token(&id).await?;
+                if args.json {
+                    print_json(&serde_json::json!({ "revoked": id }))?;
+                } else {
+                    println!("Revoked token '{}'", id);
+                }
+            }
+        },
+
         Commands::Prompt | Commands::Config { .. } => unreachable!(),
     }
 

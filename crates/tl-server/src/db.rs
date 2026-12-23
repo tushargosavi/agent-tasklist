@@ -1462,3 +1462,144 @@ pub async fn delete_metadata(
     tx.commit().await?;
     get_issue_detail(pool, issue_id).await
 }
+
+// ---------------------------------------------------------------------------
+// API Tokens
+// ---------------------------------------------------------------------------
+
+pub fn hash_api_token(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn row_to_token_info(row: &sqlx::sqlite::SqliteRow) -> Result<ApiTokenInfo, AppError> {
+    let scope_str: String = row.try_get("scope")?;
+    let last_used: Option<String> = row.try_get("last_used_at")?;
+    let revoked: Option<String> = row.try_get("revoked_at")?;
+    Ok(ApiTokenInfo {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        token_prefix: row.try_get("token_prefix")?,
+        scope: TokenScope::from_str(&scope_str)
+            .map_err(|e| AppError::Internal(format!("corrupt token scope: {}", e)))?,
+        agent_name: row.try_get("agent_name")?,
+        created_at: parse_dt(row.try_get("created_at")?)?,
+        last_used_at: last_used.as_deref().map(parse_dt).transpose()?,
+        revoked_at: revoked.as_deref().map(parse_dt).transpose()?,
+    })
+}
+
+pub async fn create_api_token(
+    pool: &SqlitePool,
+    req: CreateTokenRequest,
+) -> Result<CreateTokenResponse, AppError> {
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 64 {
+        return Err(AppError::BadRequest(
+            "token name must be 1..=64 characters".to_string(),
+        ));
+    }
+    let agent_name = clean_opt_str(req.agent_name);
+    let id = format!("tok_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let raw_token = format!("tl_{}", uuid::Uuid::new_v4().simple());
+    let token_hash = hash_api_token(&raw_token);
+    let token_prefix: String = raw_token.chars().take(10).collect();
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+
+    let res = sqlx::query(
+        "INSERT INTO api_tokens (id, name, token_hash, token_prefix, scope, agent_name, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(&token_hash)
+    .bind(&token_prefix)
+    .bind(req.scope.as_str())
+    .bind(&agent_name)
+    .bind(&now_str)
+    .execute(pool)
+    .await;
+
+    match res {
+        Ok(_) => Ok(CreateTokenResponse {
+            info: ApiTokenInfo {
+                id,
+                name: name.to_string(),
+                token_prefix,
+                scope: req.scope,
+                agent_name,
+                created_at: now,
+                last_used_at: None,
+                revoked_at: None,
+            },
+            token: raw_token,
+        }),
+        Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => Err(
+            AppError::Conflict(format!("token named '{}' already exists", name)),
+        ),
+        Err(e) => Err(AppError::Database(e)),
+    }
+}
+
+pub async fn list_api_tokens(pool: &SqlitePool) -> Result<Vec<ApiTokenInfo>, AppError> {
+    let rows = sqlx::query("SELECT * FROM api_tokens ORDER BY created_at ASC")
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(row_to_token_info).collect()
+}
+
+pub async fn revoke_api_token(pool: &SqlitePool, id_or_name: &str) -> Result<(), AppError> {
+    let now_str = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = ?1
+         WHERE (id = ?2 OR name = ?2) AND revoked_at IS NULL",
+    )
+    .bind(&now_str)
+    .bind(id_or_name)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!(
+            "active token '{}' not found",
+            id_or_name
+        )));
+    }
+    Ok(())
+}
+
+pub async fn authenticate_db_token(
+    pool: &SqlitePool,
+    raw_token: &str,
+) -> Result<Option<(TokenScope, Option<String>)>, AppError> {
+    let token_hash = hash_api_token(raw_token);
+    let row = sqlx::query(
+        "SELECT id, scope, agent_name FROM api_tokens
+         WHERE token_hash = ?1 AND revoked_at IS NULL",
+    )
+    .bind(&token_hash)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let id: String = row.try_get("id")?;
+    let scope_str: String = row.try_get("scope")?;
+    let agent_name: Option<String> = row.try_get("agent_name")?;
+    let scope = TokenScope::from_str(&scope_str)
+        .map_err(|e| AppError::Internal(format!("corrupt token scope: {}", e)))?;
+
+    let now_str = Utc::now().to_rfc3339();
+    let _ = sqlx::query("UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(&id)
+        .execute(pool)
+        .await;
+
+    Ok(Some((scope, agent_name)))
+}

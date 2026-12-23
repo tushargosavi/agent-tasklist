@@ -864,3 +864,81 @@ async fn fts5_search_matches_titles_descriptions_logs_and_sessions() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, "fts-1");
 }
+
+#[tokio::test]
+async fn scoped_api_tokens_read_write_admin_and_revoke() {
+    let app = test_app().await;
+
+    // Admin creates a read-only token and a write token
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/tokens",
+        Some(TEST_TOKEN),
+        Some(json!({ "name": "dashboard-ro", "scope": "read" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ro: CreateTokenResponse = parse(&body);
+    assert_eq!(ro.info.scope, TokenScope::Read);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/tokens",
+        Some(TEST_TOKEN),
+        Some(json!({ "name": "bot-1", "scope": "write", "agent_name": "claude-bot" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let rw: CreateTokenResponse = parse(&body);
+    assert_eq!(rw.info.scope, TokenScope::Write);
+    assert_eq!(rw.info.agent_name.as_deref(), Some("claude-bot"));
+
+    // Read-only token can GET /projects, cannot POST /projects (403), cannot GET /tokens (403)
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/projects", Some(&ro.token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(&ro.token),
+        Some(json!({ "id": "denied" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/tokens", Some(&ro.token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Write token can create projects, cannot manage tokens (403)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(&rw.token),
+        Some(json!({ "id": "botproj" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/tokens", Some(&rw.token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin lists and revokes write token -> write token now gets 401
+    let (status, body) = send_json(&app, Method::GET, "/api/v1/tokens", Some(TEST_TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Vec<ApiTokenInfo> = parse(&body);
+    assert_eq!(list.len(), 2);
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/v1/tokens/bot-1",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/projects", Some(&rw.token), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
