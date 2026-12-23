@@ -69,6 +69,9 @@ pub fn print_issue_detail(detail: &IssueDetail) {
         i.priority,
         i.assignee.as_deref().unwrap_or("-")
     );
+    if let Some(exp) = i.claim_expires_at {
+        println!("Lease Expires: {}", exp.format("%Y-%m-%d %H:%M:%S UTC"));
+    }
     if !i.tags.is_empty() {
         println!("Tags: {}", i.tags.join(", "));
     }

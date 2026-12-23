@@ -80,12 +80,27 @@ pub async fn claim_issue(
     Path(id): Path<String>,
     Json(req): Json<ClaimIssueRequest>,
 ) -> Result<Json<IssueDetail>, AppError> {
-    let detail = db::claim_issue(&state.pool, &id, &req.assignee).await?;
+    let detail = db::claim_issue(&state.pool, &id, &req.assignee, req.ttl_seconds).await?;
     state.emit(
         "issue.claimed",
         Some(detail.issue.project_id.clone()),
         Some(detail.issue.id.clone()),
         format!("claimed by {}", req.assignee),
+    );
+    Ok(Json(detail))
+}
+
+pub async fn heartbeat_claim(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<HeartbeatRequest>,
+) -> Result<Json<IssueDetail>, AppError> {
+    let detail = db::heartbeat_claim(&state.pool, &id, &req.assignee, req.ttl_seconds).await?;
+    state.emit(
+        "issue.heartbeat",
+        Some(detail.issue.project_id.clone()),
+        Some(detail.issue.id.clone()),
+        format!("claim lease extended by {}", req.assignee),
     );
     Ok(Json(detail))
 }

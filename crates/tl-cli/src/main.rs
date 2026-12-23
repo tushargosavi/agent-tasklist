@@ -277,16 +277,36 @@ async fn run() -> Result<()> {
             }
         }
 
-        Commands::Claim { id, assignee } => {
+        Commands::Claim { id, assignee, ttl } => {
             let owner = assignee.unwrap_or_else(|| cfg.author.clone());
-            let detail = client.claim_issue(&id, &owner).await?;
+            let detail = client.claim_issue(&id, &owner, ttl).await?;
             if args.json {
                 print_json(&detail)?;
             } else {
+                let lease = detail
+                    .issue
+                    .claim_expires_at
+                    .map(|dt| format!(", lease until {}", dt.format("%Y-%m-%d %H:%M:%S UTC")))
+                    .unwrap_or_default();
                 println!(
-                    "Claimed {} as {} (state: {})",
-                    detail.issue.id, owner, detail.issue.state
+                    "Claimed {} as {} (state: {}{})",
+                    detail.issue.id, owner, detail.issue.state, lease
                 );
+            }
+        }
+
+        Commands::Heartbeat { id, assignee, ttl } => {
+            let owner = assignee.unwrap_or_else(|| cfg.author.clone());
+            let detail = client.heartbeat_claim(&id, &owner, ttl).await?;
+            if args.json {
+                print_json(&detail)?;
+            } else {
+                let exp = detail
+                    .issue
+                    .claim_expires_at
+                    .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                println!("Renewed claim lease on {} until {}", detail.issue.id, exp);
             }
         }
 

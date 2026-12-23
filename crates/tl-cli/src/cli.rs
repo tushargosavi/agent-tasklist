@@ -76,6 +76,20 @@ pub enum Commands {
         /// Assignee identity (defaults to configured author / $USER)
         #[arg(long = "as")]
         assignee: Option<String>,
+        /// Optional claim lease TTL in seconds (auto-unclaims if expired)
+        #[arg(long)]
+        ttl: Option<u64>,
+    },
+
+    /// Extend an active claim lease on an issue
+    Heartbeat {
+        id: String,
+        /// Assignee identity (defaults to configured author / $USER)
+        #[arg(long = "as")]
+        assignee: Option<String>,
+        /// Lease extension duration in seconds (default: 600)
+        #[arg(long)]
+        ttl: Option<u64>,
     },
 
     /// Release claim on an issue and move back to 'open'

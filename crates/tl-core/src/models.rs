@@ -203,6 +203,8 @@ pub struct Issue {
     pub priority: u8,
     pub assignee: Option<String>,
     #[serde(default)]
+    pub claim_expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub pr_id: Option<String>,
     #[serde(default)]
     pub pr_url: Option<String>,

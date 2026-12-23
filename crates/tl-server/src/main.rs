@@ -1,7 +1,7 @@
 use anyhow::Context;
 use clap::Parser;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::time::Duration;
 use tl_server::{build_router, db, AppState};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -49,6 +49,29 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("failed to initialize database at {}", args.db))?;
 
     let state = AppState::new(pool, api_token);
+
+    // Background task to reap expired claim leases every 15s
+    let reaper_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            match db::reap_expired_claims(&reaper_state.pool).await {
+                Ok(reaped) => {
+                    for (project_id, issue_id) in reaped {
+                        tracing::info!(%issue_id, "reaped expired claim lease");
+                        reaper_state.emit(
+                            "issue.claim_expired",
+                            Some(project_id),
+                            Some(issue_id),
+                            "claim lease expired and returned to open",
+                        );
+                    }
+                }
+                Err(err) => tracing::warn!(error = %err, "failed to reap expired claims"),
+            }
+        }
+    });
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(args.bind)

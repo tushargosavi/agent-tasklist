@@ -578,3 +578,115 @@ async fn sse_events_stream_broadcasts_updates() {
     assert_eq!(ev.project_id.as_deref(), Some("rt"));
     assert_eq!(ev.issue_id.as_deref(), Some("rt-1"));
 }
+
+#[tokio::test]
+async fn claim_leases_ttl_heartbeat_and_expiry() {
+    let app = test_app().await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "lease", "prefix": "ls" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/lease/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Lease test issue" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Claim with 2s TTL
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/ls-1/claim",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "worker-a", "ttl_seconds": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let claimed: IssueDetail = parse(&body);
+    let initial_exp = claimed.issue.claim_expires_at.expect("lease should be set");
+
+    // Wrong assignee heartbeat -> 409
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/ls-1/heartbeat",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "worker-b", "ttl_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Owner heartbeat extends lease
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/ls-1/heartbeat",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "worker-a", "ttl_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let renewed: IssueDetail = parse(&body);
+    assert!(renewed.issue.claim_expires_at.unwrap() > initial_exp);
+
+    // Create a second issue, claim with 1s TTL, wait for expiry, verify auto-reap via ready + reclaim
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/lease/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Expiring issue" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/ls-2/claim",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "worker-a", "ttl_seconds": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/lease/issues/ready",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ready: Vec<Issue> = parse(&body);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id, "ls-2");
+
+    // Another worker can now claim ls-2
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/ls-2/claim",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "worker-b" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reclaimed: IssueDetail = parse(&body);
+    assert_eq!(reclaimed.issue.assignee.as_deref(), Some("worker-b"));
+    assert!(reclaimed.issue.claim_expires_at.is_none());
+}

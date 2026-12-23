@@ -28,6 +28,7 @@ pub fn api_router() -> Router<AppState> {
                 .delete(issues::delete_issue),
         )
         .route("/issues/{id}/claim", post(issues::claim_issue))
+        .route("/issues/{id}/heartbeat", post(issues::heartbeat_claim))
         .route("/issues/{id}/unclaim", post(issues::unclaim_issue))
         .route(
             "/issues/{id}/relations",

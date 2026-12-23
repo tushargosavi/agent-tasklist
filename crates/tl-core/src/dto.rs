@@ -95,6 +95,17 @@ pub struct ReadyIssuesQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimIssueRequest {
     pub assignee: String,
+    /// Optional claim lease duration in seconds; expires automatically if not renewed.
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeartbeatRequest {
+    pub assignee: String,
+    /// Lease extension duration in seconds (defaults to 600s if omitted).
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

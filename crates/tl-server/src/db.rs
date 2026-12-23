@@ -55,6 +55,7 @@ fn row_to_issue(
     let state_str: String = row.try_get("state")?;
     let priority_i64: i64 = row.try_get("priority")?;
     let closed_str: Option<String> = row.try_get("closed_at")?;
+    let claim_expires_str: Option<String> = row.try_get("claim_expires_at").ok().flatten();
 
     Ok(Issue {
         id: row.try_get("id")?,
@@ -67,6 +68,7 @@ fn row_to_issue(
             .map_err(|e| AppError::Internal(format!("corrupt state: {}", e)))?,
         priority: priority_i64 as u8,
         assignee: row.try_get("assignee")?,
+        claim_expires_at: claim_expires_str.as_deref().map(parse_dt).transpose()?,
         pr_id: row.try_get("pr_id")?,
         pr_url: row.try_get("pr_url")?,
         tags,
@@ -612,6 +614,7 @@ pub async fn ready_issues(
     query: ReadyIssuesQuery,
 ) -> Result<Vec<Issue>, AppError> {
     ensure_project_exists(pool, project_id).await?;
+    let _ = reap_expired_claims(pool).await?;
 
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
         "SELECT i.* FROM issues i
@@ -757,12 +760,19 @@ pub async fn update_issue(
         ),
     };
 
+    let clear_lease = assignee.is_none() || state.is_terminal();
+    let claim_expires_str = if clear_lease {
+        None
+    } else {
+        current.claim_expires_at.map(|dt| dt.to_rfc3339())
+    };
+
     sqlx::query(
         "UPDATE issues
          SET title = ?1, description = ?2, issue_type = ?3, state = ?4,
              priority = ?5, assignee = ?6, pr_id = ?7, pr_url = ?8,
-             updated_at = ?9, closed_at = ?10
-         WHERE id = ?11",
+             updated_at = ?9, closed_at = ?10, claim_expires_at = ?11
+         WHERE id = ?12",
     )
     .bind(&title)
     .bind(&description)
@@ -774,6 +784,7 @@ pub async fn update_issue(
     .bind(&pr_url)
     .bind(&now_str)
     .bind(&closed_at_str)
+    .bind(&claim_expires_str)
     .bind(id)
     .execute(&mut *tx)
     .await?;
@@ -861,26 +872,74 @@ pub async fn delete_issue(pool: &SqlitePool, id: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+fn validate_ttl(ttl: u64) -> Result<chrono::Duration, AppError> {
+    const MAX_TTL_SECS: u64 = 30 * 24 * 3600;
+    if ttl == 0 || ttl > MAX_TTL_SECS {
+        return Err(AppError::BadRequest(format!(
+            "ttl_seconds must be between 1 and {}",
+            MAX_TTL_SECS
+        )));
+    }
+    Ok(chrono::Duration::seconds(ttl as i64))
+}
+
+pub async fn reap_expired_claims(pool: &SqlitePool) -> Result<Vec<(String, String)>, AppError> {
+    let now_str = Utc::now().to_rfc3339();
+    let rows = sqlx::query(
+        "UPDATE issues
+         SET assignee = NULL,
+             claim_expires_at = NULL,
+             state = CASE WHEN state = 'processing' THEN 'open' ELSE state END,
+             updated_at = ?1
+         WHERE assignee IS NOT NULL
+           AND claim_expires_at IS NOT NULL
+           AND claim_expires_at <= ?1
+           AND state NOT IN ('done', 'closed')
+         RETURNING project_id, id",
+    )
+    .bind(&now_str)
+    .fetch_all(pool)
+    .await?;
+
+    let mut reaped = Vec::with_capacity(rows.len());
+    for row in rows {
+        let project_id: String = row.try_get("project_id")?;
+        let id: String = row.try_get("id")?;
+        reaped.push((project_id, id));
+    }
+    Ok(reaped)
+}
+
 pub async fn claim_issue(
     pool: &SqlitePool,
     id: &str,
     assignee: &str,
+    ttl_seconds: Option<u64>,
 ) -> Result<IssueDetail, AppError> {
     let assignee = assignee.trim();
     if assignee.is_empty() {
         return Err(AppError::BadRequest("assignee cannot be empty".to_string()));
     }
 
-    let now = Utc::now().to_rfc3339();
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let expires_str = match ttl_seconds {
+        Some(ttl) => Some((now + validate_ttl(ttl)?).to_rfc3339()),
+        None => None,
+    };
+
     let updated = sqlx::query(
         "UPDATE issues
          SET assignee = ?1,
+             claim_expires_at = ?2,
              state = CASE WHEN state = 'open' THEN 'processing' ELSE state END,
-             updated_at = ?2
-         WHERE id = ?3 AND assignee IS NULL",
+             updated_at = ?3
+         WHERE id = ?4
+           AND (assignee IS NULL OR (claim_expires_at IS NOT NULL AND claim_expires_at <= ?3))",
     )
     .bind(assignee)
-    .bind(&now)
+    .bind(&expires_str)
+    .bind(&now_str)
     .bind(id)
     .execute(pool)
     .await?;
@@ -911,6 +970,59 @@ pub async fn claim_issue(
     get_issue_detail(pool, id).await
 }
 
+pub async fn heartbeat_claim(
+    pool: &SqlitePool,
+    id: &str,
+    assignee: &str,
+    ttl_seconds: Option<u64>,
+) -> Result<IssueDetail, AppError> {
+    let assignee = assignee.trim();
+    if assignee.is_empty() {
+        return Err(AppError::BadRequest("assignee cannot be empty".to_string()));
+    }
+    let ttl = validate_ttl(ttl_seconds.unwrap_or(600))?;
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let expires_str = (now + ttl).to_rfc3339();
+
+    let updated = sqlx::query(
+        "UPDATE issues
+         SET claim_expires_at = ?1, updated_at = ?2
+         WHERE id = ?3 AND assignee = ?4",
+    )
+    .bind(&expires_str)
+    .bind(&now_str)
+    .bind(id)
+    .bind(assignee)
+    .execute(pool)
+    .await?;
+
+    if updated.rows_affected() == 0 {
+        let existing: Option<Option<String>> =
+            sqlx::query_scalar("SELECT assignee FROM issues WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?;
+        match existing {
+            None => return Err(AppError::NotFound(format!("issue '{}' not found", id))),
+            Some(None) => {
+                return Err(AppError::Conflict(format!(
+                    "issue '{}' is not currently claimed",
+                    id
+                )));
+            }
+            Some(Some(owner)) => {
+                return Err(AppError::Conflict(format!(
+                    "issue '{}' is claimed by '{}', not '{}'",
+                    id, owner, assignee
+                )));
+            }
+        }
+    }
+
+    get_issue_detail(pool, id).await
+}
+
 pub async fn unclaim_issue(
     pool: &SqlitePool,
     id: &str,
@@ -921,6 +1033,7 @@ pub async fn unclaim_issue(
         sqlx::query(
             "UPDATE issues
              SET assignee = NULL,
+                 claim_expires_at = NULL,
                  state = CASE WHEN state = 'processing' THEN 'open' ELSE state END,
                  updated_at = ?1
              WHERE id = ?2",
@@ -930,11 +1043,13 @@ pub async fn unclaim_issue(
         .execute(pool)
         .await?
     } else {
-        sqlx::query("UPDATE issues SET assignee = NULL, updated_at = ?1 WHERE id = ?2")
-            .bind(&now)
-            .bind(id)
-            .execute(pool)
-            .await?
+        sqlx::query(
+            "UPDATE issues SET assignee = NULL, claim_expires_at = NULL, updated_at = ?1 WHERE id = ?2",
+        )
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?
     };
 
     if res.rows_affected() == 0 {

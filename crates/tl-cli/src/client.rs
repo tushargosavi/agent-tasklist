@@ -182,12 +182,37 @@ impl ApiClient {
         Self::check_empty(resp).await
     }
 
-    pub async fn claim_issue(&self, id: &str, assignee: &str) -> Result<IssueDetail> {
+    pub async fn claim_issue(
+        &self,
+        id: &str,
+        assignee: &str,
+        ttl_seconds: Option<u64>,
+    ) -> Result<IssueDetail> {
         let resp = self
             .http
             .post(self.url(&format!("/issues/{}/claim", id)))
             .json(&ClaimIssueRequest {
                 assignee: assignee.to_string(),
+                ttl_seconds,
+            })
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn heartbeat_claim(
+        &self,
+        id: &str,
+        assignee: &str,
+        ttl_seconds: Option<u64>,
+    ) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/heartbeat", id)))
+            .json(&HeartbeatRequest {
+                assignee: assignee.to_string(),
+                ttl_seconds,
             })
             .send()
             .await
