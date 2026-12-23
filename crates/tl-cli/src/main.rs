@@ -5,6 +5,7 @@ mod export;
 mod git;
 mod output;
 mod prompt;
+mod tui;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -828,6 +829,11 @@ async fn run() -> Result<()> {
                     imported_issues, imported_relations, project
                 );
             }
+        }
+
+        Commands::Tui => {
+            let project = cfg.require_project()?;
+            tui::run_tui(&client, project, &cfg.author).await?;
         }
 
         Commands::Prompt | Commands::Config { .. } => unreachable!(),

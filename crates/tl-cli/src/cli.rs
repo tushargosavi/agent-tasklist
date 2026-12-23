@@ -199,6 +199,9 @@ pub enum Commands {
         format: Option<String>,
     },
 
+    /// Launch an interactive terminal UI (TUI) dashboard for browsing issues
+    Tui,
+
     /// Print a ready-to-paste AGENTS.md snippet for AI agents using `tl`
     #[command(aliases = ["agents", "agent-prompt", "onboard"])]
     Prompt,
