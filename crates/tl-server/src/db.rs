@@ -515,6 +515,25 @@ pub async fn get_issue_detail(pool: &SqlitePool, id: &str) -> Result<IssueDetail
     })
 }
 
+fn build_fts_query(raw: &str) -> Option<String> {
+    let terms: Vec<String> = raw
+        .split_whitespace()
+        .filter_map(|tok| {
+            let cleaned = tok.replace('"', "").trim().to_string();
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(format!("\"{}\"*", cleaned))
+            }
+        })
+        .collect();
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" AND "))
+    }
+}
+
 pub async fn list_issues(
     pool: &SqlitePool,
     project_id: &str,
@@ -588,18 +607,43 @@ pub async fn list_issues(
         apply_meta_filters(&mut qb, &meta)?;
     }
 
+    let mut fts_rank_query: Option<String> = None;
     if let Some(q) = query.q {
-        let pattern = format!("%{}%", q);
-        qb.push(" AND (i.title LIKE ");
-        qb.push_bind(pattern.clone());
-        qb.push(" OR COALESCE(i.description, '') LIKE ");
-        qb.push_bind(pattern);
-        qb.push(")");
+        let trimmed = q.trim();
+        if !trimmed.is_empty() {
+            let pattern = format!("%{}%", trimmed);
+            if let Some(fts_q) = build_fts_query(trimmed) {
+                fts_rank_query = Some(fts_q.clone());
+                qb.push(
+                    " AND (EXISTS (SELECT 1 FROM issue_search_fts WHERE issue_id = i.id AND issue_search_fts MATCH ",
+                );
+                qb.push_bind(fts_q);
+                qb.push(") OR i.title LIKE ");
+                qb.push_bind(pattern.clone());
+                qb.push(" OR COALESCE(i.description, '') LIKE ");
+                qb.push_bind(pattern);
+                qb.push(")");
+            } else {
+                qb.push(" AND (i.title LIKE ");
+                qb.push_bind(pattern.clone());
+                qb.push(" OR COALESCE(i.description, '') LIKE ");
+                qb.push_bind(pattern);
+                qb.push(")");
+            }
+        }
     }
 
     let limit = query.limit.unwrap_or(100).min(500) as i64;
     let offset = query.offset.unwrap_or(0) as i64;
-    qb.push(" ORDER BY i.priority ASC, i.created_at ASC LIMIT ");
+    if let Some(fts_q) = fts_rank_query {
+        qb.push(
+            " ORDER BY COALESCE((SELECT MIN(rank) FROM issue_search_fts WHERE issue_id = i.id AND issue_search_fts MATCH ",
+        );
+        qb.push_bind(fts_q);
+        qb.push("), 0.0) ASC, i.priority ASC, i.created_at ASC LIMIT ");
+    } else {
+        qb.push(" ORDER BY i.priority ASC, i.created_at ASC LIMIT ");
+    }
     qb.push_bind(limit);
     qb.push(" OFFSET ");
     qb.push_bind(offset);

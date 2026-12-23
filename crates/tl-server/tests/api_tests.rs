@@ -750,3 +750,117 @@ async fn project_graph_endpoint_returns_issues_and_relations() {
     assert_eq!(graph.issues.len(), 3);
     assert_eq!(graph.relations.len(), 3);
 }
+
+#[tokio::test]
+async fn fts5_search_matches_titles_descriptions_logs_and_sessions() {
+    let app = test_app().await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "fts", "prefix": "fts" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/fts/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Fix connection pool", "description": "Investigate lock contention" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/fts/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Optimize matrix multiply" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Add log with unique keyword to fts-1
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/fts-1/logs",
+        Some(TEST_TOKEN),
+        Some(json!({ "author": "agent-1", "message": "Captured deadlocktrace in mutex" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Add session summary with unique keyword to fts-2
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/fts-2/sessions",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "session_id": "s-fts-1",
+            "machine_name": "dev-1",
+            "author": "agent-2",
+            "summary": "Enabled vectorized conv2d tiling"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Search matching log entry
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/fts/issues?q=deadlocktrace",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<Issue> = parse(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "fts-1");
+
+    // Prefix search matching session summary
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/fts/issues?q=vectoriz",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<Issue> = parse(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "fts-2");
+
+    // Update fts-1 title and verify trigger updates FTS index
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/issues/fts-1",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Fix hyperpool timeout" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/fts/issues?q=hyperpool",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<Issue> = parse(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "fts-1");
+}
