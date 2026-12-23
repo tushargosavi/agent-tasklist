@@ -494,6 +494,10 @@ async fn embedded_ui_assets_served() {
     assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains("/assets/styles.css"));
     assert!(html.contains("/assets/app.js"));
+    assert!(html.contains("id=\"project-select\""));
+    assert!(html.contains("id=\"auth-dialog\""));
+    assert!(html.contains("id=\"board-view\""));
+    assert!(html.contains("id=\"table-view\""));
 
     // GET /assets/styles.css
     let req = Request::builder()

@@ -8,19 +8,95 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="logo">tl</span>
-      <h1>Tasklist</h1>
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="logo">tl</span>
+        <h1>Tasklist</h1>
+      </div>
+      <label class="project-picker">
+        <span class="sr-only">Project</span>
+        <select id="project-select" aria-label="Select project" disabled>
+          <option value="">No projects</option>
+        </select>
+      </label>
     </div>
-    <div class="status" id="server-status">Connecting…</div>
+
+    <div class="topbar-right">
+      <div class="view-toggle" role="group" aria-label="View mode">
+        <button type="button" id="btn-view-board" class="btn btn-toggle" data-view="board" aria-pressed="true">
+          Board
+        </button>
+        <button type="button" id="btn-view-table" class="btn btn-toggle" data-view="table" aria-pressed="false">
+          Table
+        </button>
+      </div>
+      <button type="button" id="btn-refresh" class="btn btn-ghost" title="Refresh issues">
+        Refresh
+      </button>
+      <button type="button" id="btn-auth" class="btn btn-ghost" title="Configure API token">
+        Token
+      </button>
+      <span class="status" id="server-status">Connecting…</span>
+    </div>
   </header>
 
-  <main class="container" id="app-root">
-    <section class="card">
-      <h2>Tasklist Web UI</h2>
-      <p>Embedded static assets are being served directly from <code>tl-server</code>.</p>
+  <main class="workspace" id="app-root">
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <div class="summary-bar" id="summary-bar">
+      <span id="issue-count">0 issues</span>
+    </div>
+
+    <section id="board-view" class="board" aria-label="Kanban board"></section>
+
+    <section id="table-view" class="table-wrap hidden" aria-label="Issues table">
+      <table class="issues-table">
+        <thead>
+          <tr>
+            <th scope="col" data-sort="id" aria-sort="none"><button type="button" class="sort-btn">ID</button></th>
+            <th scope="col" data-sort="priority" aria-sort="ascending"><button type="button" class="sort-btn">Priority</button></th>
+            <th scope="col" data-sort="state" aria-sort="none"><button type="button" class="sort-btn">State</button></th>
+            <th scope="col" data-sort="type" aria-sort="none"><button type="button" class="sort-btn">Type</button></th>
+            <th scope="col" data-sort="title" aria-sort="none"><button type="button" class="sort-btn">Title</button></th>
+            <th scope="col" data-sort="assignee" aria-sort="none"><button type="button" class="sort-btn">Assignee</button></th>
+            <th scope="col">PR</th>
+            <th scope="col">Tags</th>
+            <th scope="col" data-sort="updated_at" aria-sort="none"><button type="button" class="sort-btn">Updated</button></th>
+          </tr>
+        </thead>
+        <tbody id="table-body"></tbody>
+      </table>
     </section>
+
+    <div id="empty-state" class="empty-state hidden"></div>
   </main>
+
+  <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
+    <form id="auth-form" method="dialog" class="modal-body">
+      <header class="modal-header">
+        <h2 id="auth-dialog-title">API Token</h2>
+        <button type="button" id="auth-close" class="btn-icon" aria-label="Close">✕</button>
+      </header>
+      <p class="muted">
+        Enter your <code>TL_API_TOKEN</code> to connect to <code>/api/v1/*</code>. Stored locally in your browser's <code>localStorage</code>.
+      </p>
+      <label class="field">
+        <span>Bearer Token</span>
+        <input
+          type="password"
+          id="auth-token-input"
+          autocomplete="off"
+          placeholder="tl_..."
+          required
+        />
+      </label>
+      <p id="auth-error" class="error-text hidden" role="alert"></p>
+      <footer class="modal-actions">
+        <button type="button" id="auth-clear" class="btn btn-ghost">Clear</button>
+        <button type="submit" class="btn btn-primary">Save &amp; Connect</button>
+      </footer>
+    </form>
+  </dialog>
 
   <script src="/assets/app.js" defer></script>
 </body>
