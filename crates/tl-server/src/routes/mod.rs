@@ -1,3 +1,4 @@
+pub mod events;
 pub mod issues;
 pub mod projects;
 
@@ -37,4 +38,5 @@ pub fn api_router() -> Router<AppState> {
         .route("/issues/{id}/sessions", post(issues::add_session))
         .route("/issues/{id}/meta", put(issues::set_metadata))
         .route("/issues/{id}/meta/{key}", delete(issues::delete_metadata))
+        .route("/events", get(events::stream_events))
 }

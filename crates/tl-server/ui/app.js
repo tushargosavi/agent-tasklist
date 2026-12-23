@@ -216,6 +216,7 @@
     localStorage.setItem(STORAGE_PROJECT, state.projectId);
 
     await loadIssues();
+    connectEventStream();
   }
 
   function buildIssuesQuery() {
@@ -622,6 +623,7 @@
     state.projectId = projectSelect.value;
     localStorage.setItem(STORAGE_PROJECT, state.projectId);
     loadIssues();
+    connectEventStream();
   });
 
   btnViewBoard.addEventListener("click", () => setView("board"));
@@ -1230,6 +1232,64 @@
   issueDrawer.addEventListener("click", (e) => {
     if (e.target === issueDrawer) issueDrawer.close();
   });
+
+  // Live SSE auto-refresh stream (uses fetch so Bearer auth header is sent)
+  let sseController = null;
+  let sseReconnectTimer = null;
+  let sseRefreshTimer = null;
+
+  function disconnectEventStream() {
+    clearTimeout(sseReconnectTimer);
+    if (sseController) {
+      sseController.abort();
+      sseController = null;
+    }
+  }
+
+  async function connectEventStream() {
+    disconnectEventStream();
+    if (!state.token || !state.projectId) return;
+
+    const controller = new AbortController();
+    sseController = controller;
+    const url = `/api/v1/events?project=${encodeURIComponent(state.projectId)}`;
+
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${state.token}`,
+          Accept: "text/event-stream",
+        },
+        signal: controller.signal,
+      });
+      if (!resp.ok || !resp.body) return;
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const chunk = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          if (chunk.includes("data:")) {
+            clearTimeout(sseRefreshTimer);
+            sseRefreshTimer = setTimeout(() => loadIssues(), 150);
+          }
+        }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+
+    if (sseController === controller && state.token && state.projectId) {
+      sseReconnectTimer = setTimeout(() => connectEventStream(), 3000);
+    }
+  }
 
   // Expose state/hooks for subsequent UI extensions
   window.TL_UI = { state, apiFetch, loadProjects, loadIssues, render, openIssueDetail, el };

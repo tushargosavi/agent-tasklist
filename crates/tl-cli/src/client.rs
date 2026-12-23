@@ -287,6 +287,58 @@ impl ApiClient {
             .context("failed to reach tl-server")?;
         Self::decode(resp).await
     }
+
+    pub async fn watch_events(
+        &self,
+        project: Option<&str>,
+        json: bool,
+    ) -> Result<()> {
+        let mut req = self
+            .http
+            .get(self.url("/events"))
+            .header("Accept", "text/event-stream");
+        if let Some(p) = project {
+            req = req.query(&[("project", p)]);
+        }
+
+        let mut resp = req.send().await.context("failed to reach tl-server")?;
+        if !resp.status().is_success() {
+            Self::check_empty(resp).await?;
+            return Ok(());
+        }
+
+        let mut buf = String::new();
+        while let Some(chunk) = resp.chunk().await.context("SSE stream interrupted")? {
+            let text = String::from_utf8_lossy(&chunk);
+            buf.push_str(&text);
+            while let Some(pos) = buf.find("\n\n") {
+                let frame = buf[..pos].to_string();
+                buf.drain(..pos + 2);
+                for line in frame.lines() {
+                    if let Some(data) = line.strip_prefix("data:") {
+                        let data = data.trim();
+                        if data.is_empty() {
+                            continue;
+                        }
+                        if json {
+                            println!("{}", data);
+                        } else if let Ok(ev) = serde_json::from_str::<TaskEvent>(data) {
+                            println!(
+                                "[{}] {} {} — {}",
+                                ev.timestamp.format("%H:%M:%S"),
+                                ev.event_type,
+                                ev.issue_id.as_deref().unwrap_or("-"),
+                                ev.summary
+                            );
+                        } else {
+                            println!("{}", data);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn print_json<T: Serialize>(value: &T) -> Result<()> {

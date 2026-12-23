@@ -604,6 +604,15 @@ async fn run() -> Result<()> {
             }
         },
 
+        Commands::Watch { all_projects } => {
+            let project = if all_projects {
+                None
+            } else {
+                cfg.project.as_deref()
+            };
+            client.watch_events(project, args.json).await?;
+        }
+
         Commands::Prompt | Commands::Config { .. } => unreachable!(),
     }
 

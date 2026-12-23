@@ -48,10 +48,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to initialize database at {}", args.db))?;
 
-    let state = AppState {
-        pool,
-        api_token: Arc::new(api_token),
-    };
+    let state = AppState::new(pool, api_token);
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(args.bind)

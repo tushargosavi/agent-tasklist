@@ -6,9 +6,11 @@ pub mod ui;
 
 use axum::routing::get;
 use axum::{middleware, Json, Router};
+use chrono::Utc;
 use sqlx::SqlitePool;
 use std::sync::Arc;
-use tl_core::HealthResponse;
+use tl_core::{HealthResponse, TaskEvent};
+use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
@@ -16,6 +18,34 @@ use tower_http::trace::TraceLayer;
 pub struct AppState {
     pub pool: SqlitePool,
     pub api_token: Arc<String>,
+    pub events: broadcast::Sender<TaskEvent>,
+}
+
+impl AppState {
+    pub fn new(pool: SqlitePool, api_token: impl Into<String>) -> Self {
+        let (events, _) = broadcast::channel(256);
+        Self {
+            pool,
+            api_token: Arc::new(api_token.into()),
+            events,
+        }
+    }
+
+    pub fn emit(
+        &self,
+        event_type: impl Into<String>,
+        project_id: Option<String>,
+        issue_id: Option<String>,
+        summary: impl Into<String>,
+    ) {
+        let _ = self.events.send(TaskEvent {
+            event_type: event_type.into(),
+            project_id,
+            issue_id,
+            summary: summary.into(),
+            timestamp: Utc::now(),
+        });
+    }
 }
 
 pub fn build_router(state: AppState) -> Router {

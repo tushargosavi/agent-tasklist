@@ -141,6 +141,13 @@ pub enum Commands {
         action: MetaAction,
     },
 
+    /// Stream live issue events from the server via SSE
+    Watch {
+        /// Stream events across all projects instead of only the active project
+        #[arg(long)]
+        all_projects: bool,
+    },
+
     /// Print a ready-to-paste AGENTS.md snippet for AI agents using `tl`
     #[command(aliases = ["agents", "agent-prompt", "onboard"])]
     Prompt,

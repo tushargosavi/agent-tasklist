@@ -263,6 +263,15 @@ pub struct IssueDetail {
     pub sessions: Vec<IssueSession>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskEvent {
+    pub event_type: String,
+    pub project_id: Option<String>,
+    pub issue_id: Option<String>,
+    pub summary: String,
+    pub timestamp: DateTime<Utc>,
+}
+
 pub fn validate_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() || slug.len() > 64 {
         return Err("identifier must be 1..=64 characters".to_string());

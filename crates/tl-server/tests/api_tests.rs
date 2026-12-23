@@ -3,7 +3,6 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use std::sync::Arc;
 use tl_core::*;
 use tl_server::{build_router, db, AppState};
 use tower::ServiceExt;
@@ -12,10 +11,7 @@ const TEST_TOKEN: &str = "test-secret-token";
 
 async fn test_app() -> axum::Router {
     let pool = db::init_pool(":memory:").await.unwrap();
-    build_router(AppState {
-        pool,
-        api_token: Arc::new(TEST_TOKEN.to_string()),
-    })
+    build_router(AppState::new(pool, TEST_TOKEN))
 }
 
 async fn send_json(
@@ -531,4 +527,54 @@ async fn embedded_ui_assets_served() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = send_json(&app, Method::GET, "/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sse_events_stream_broadcasts_updates() {
+    let pool = db::init_pool(":memory:").await.unwrap();
+    let state = AppState::new(pool, TEST_TOKEN);
+    let mut rx = state.events.subscribe();
+    let app = build_router(state);
+
+    // Unauthorized SSE request is rejected
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/events", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Authorized SSE request returns 200 text/event-stream
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/events?project=rt")
+        .header("authorization", format!("Bearer {}", TEST_TOKEN))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ct.contains("text/event-stream"));
+
+    // Create project & issue and verify broadcast event is emitted
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "rt", "prefix": "rt" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/rt/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Live event test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let ev = rx.recv().await.unwrap();
+    assert_eq!(ev.event_type, "issue.created");
+    assert_eq!(ev.project_id.as_deref(), Some("rt"));
+    assert_eq!(ev.issue_id.as_deref(), Some("rt-1"));
 }
