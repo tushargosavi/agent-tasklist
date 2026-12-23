@@ -656,6 +656,51 @@ pub async fn ready_issues(
     hydrate_issues(pool, rows).await
 }
 
+pub async fn get_project_graph(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<ProjectGraph, AppError> {
+    ensure_project_exists(pool, project_id).await?;
+
+    let rows = sqlx::query(
+        "SELECT * FROM issues WHERE project_id = ?1 ORDER BY priority ASC, created_at ASC",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    let issues = hydrate_issues(pool, rows).await?;
+
+    let rel_rows = sqlx::query(
+        "SELECT DISTINCT r.from_issue_id, r.to_issue_id, r.relation_type, r.created_at
+         FROM issue_relations r
+         LEFT JOIN issues f ON f.id = r.from_issue_id
+         LEFT JOIN issues t ON t.id = r.to_issue_id
+         WHERE f.project_id = ?1 OR t.project_id = ?1
+         ORDER BY r.created_at ASC",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut relations = Vec::with_capacity(rel_rows.len());
+    for r in rel_rows {
+        let rtype: String = r.try_get("relation_type")?;
+        relations.push(IssueRelation {
+            from_issue_id: r.try_get("from_issue_id")?,
+            to_issue_id: r.try_get("to_issue_id")?,
+            relation_type: RelationType::from_str(&rtype)
+                .map_err(|e| AppError::Internal(format!("corrupt relation_type: {}", e)))?,
+            created_at: parse_dt(r.try_get("created_at")?)?,
+        });
+    }
+
+    Ok(ProjectGraph {
+        project_id: project_id.to_string(),
+        issues,
+        relations,
+    })
+}
+
 async fn hydrate_issues(
     pool: &SqlitePool,
     rows: Vec<sqlx::sqlite::SqliteRow>,

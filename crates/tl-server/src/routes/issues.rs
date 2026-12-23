@@ -39,6 +39,14 @@ pub async fn ready_issues(
     Ok(Json(issues))
 }
 
+pub async fn project_graph(
+    State(state): State<AppState>,
+    Path(project): Path<String>,
+) -> Result<Json<ProjectGraph>, AppError> {
+    let graph = db::get_project_graph(&state.pool, &project).await?;
+    Ok(Json(graph))
+}
+
 pub async fn get_issue(
     State(state): State<AppState>,
     Path(id): Path<String>,

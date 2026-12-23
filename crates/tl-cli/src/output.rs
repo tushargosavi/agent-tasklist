@@ -1,6 +1,6 @@
 use comfy_table::{presets::UTF8_BORDERS_ONLY, ContentArrangement, Table};
 use owo_colors::OwoColorize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tl_core::*;
 
 pub fn print_projects(projects: &[Project]) {
@@ -188,5 +188,135 @@ fn format_state(state: IssueState) -> String {
         IssueState::Review => state.to_string().magenta().to_string(),
         IssueState::Done => state.to_string().green().to_string(),
         IssueState::Closed => state.to_string().dimmed().to_string(),
+    }
+}
+
+pub fn print_tree(graph: &ProjectGraph, root_id: Option<&str>) {
+    if graph.issues.is_empty() {
+        println!("No issues in project '{}'.", graph.project_id);
+        return;
+    }
+
+    let issue_map: HashMap<&str, &Issue> =
+        graph.issues.iter().map(|i| (i.id.as_str(), i)).collect();
+
+    // child -> parent (from_issue_id --[parent]--> to_issue_id)
+    let mut children_of: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut has_parent: HashSet<&str> = HashSet::new();
+    let mut blockers_of: HashMap<&str, Vec<&str>> = HashMap::new();
+
+    for r in &graph.relations {
+        match r.relation_type {
+            RelationType::Parent => {
+                children_of
+                    .entry(r.to_issue_id.as_str())
+                    .or_default()
+                    .push(r.from_issue_id.as_str());
+                has_parent.insert(r.from_issue_id.as_str());
+            }
+            RelationType::BlockedBy => {
+                blockers_of
+                    .entry(r.from_issue_id.as_str())
+                    .or_default()
+                    .push(r.to_issue_id.as_str());
+            }
+            _ => {}
+        }
+    }
+
+    let roots: Vec<&str> = match root_id {
+        Some(id) => {
+            if !issue_map.contains_key(id) {
+                println!("Issue '{}' not found in project '{}'.", id, graph.project_id);
+                return;
+            }
+            vec![id]
+        }
+        None => graph
+            .issues
+            .iter()
+            .filter(|i| !has_parent.contains(i.id.as_str()))
+            .map(|i| i.id.as_str())
+            .collect(),
+    };
+
+    fn render_node<'a>(
+        id: &'a str,
+        prefix: &str,
+        is_last: bool,
+        is_root: bool,
+        issue_map: &HashMap<&'a str, &'a Issue>,
+        children_of: &HashMap<&'a str, Vec<&'a str>>,
+        blockers_of: &HashMap<&'a str, Vec<&'a str>>,
+        visited: &mut HashSet<&'a str>,
+    ) {
+        let connector = if is_root {
+            ""
+        } else if is_last {
+            "└── "
+        } else {
+            "├── "
+        };
+
+        if let Some(issue) = issue_map.get(id) {
+            let blockers = blockers_of
+                .get(id)
+                .map(|b| format!(" [blocked by: {}]", b.join(", ")))
+                .unwrap_or_default();
+            println!(
+                "{}{}{} [P{} {} {}] {}{}",
+                prefix,
+                connector,
+                issue.id.cyan().bold(),
+                issue.priority,
+                format_state(issue.state),
+                issue.issue_type,
+                issue.title,
+                blockers.yellow()
+            );
+        } else {
+            println!("{}{}{}", prefix, connector, id);
+        }
+
+        if !visited.insert(id) {
+            return;
+        }
+
+        if let Some(children) = children_of.get(id) {
+            let child_prefix = if is_root {
+                prefix.to_string()
+            } else if is_last {
+                format!("{}    ", prefix)
+            } else {
+                format!("{}│   ", prefix)
+            };
+            for (idx, child_id) in children.iter().enumerate() {
+                let last = idx + 1 == children.len();
+                render_node(
+                    child_id,
+                    &child_prefix,
+                    last,
+                    false,
+                    issue_map,
+                    children_of,
+                    blockers_of,
+                    visited,
+                );
+            }
+        }
+    }
+
+    let mut visited = HashSet::new();
+    for (idx, root) in roots.iter().enumerate() {
+        render_node(
+            root,
+            "",
+            idx + 1 == roots.len(),
+            true,
+            &issue_map,
+            &children_of,
+            &blockers_of,
+            &mut visited,
+        );
     }
 }

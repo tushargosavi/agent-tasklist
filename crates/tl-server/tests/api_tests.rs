@@ -499,6 +499,7 @@ async fn embedded_ui_assets_served() {
     assert!(html.contains("id=\"issue-drawer\""));
     assert!(html.contains("id=\"create-dialog\""));
     assert!(html.contains("id=\"btn-new-issue\""));
+    assert!(html.contains("id=\"graph-view\""));
 
     // GET /assets/styles.css
     let req = Request::builder()
@@ -689,4 +690,63 @@ async fn claim_leases_ttl_heartbeat_and_expiry() {
     let reclaimed: IssueDetail = parse(&body);
     assert_eq!(reclaimed.issue.assignee.as_deref(), Some("worker-b"));
     assert!(reclaimed.issue.claim_expires_at.is_none());
+}
+
+#[tokio::test]
+async fn project_graph_endpoint_returns_issues_and_relations() {
+    let app = test_app().await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "graphp", "prefix": "gp" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/graphp/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Root epic", "issue_type": "epic" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/graphp/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Child 1", "parent_id": "gp-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/graphp/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Child 2", "parent_id": "gp-1", "blocked_by": ["gp-2"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/graphp/graph",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let graph: ProjectGraph = parse(&body);
+    assert_eq!(graph.project_id, "graphp");
+    assert_eq!(graph.issues.len(), 3);
+    assert_eq!(graph.relations.len(), 3);
 }

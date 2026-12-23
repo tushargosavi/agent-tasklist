@@ -274,6 +274,13 @@ pub struct TaskEvent {
     pub timestamp: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectGraph {
+    pub project_id: String,
+    pub issues: Vec<Issue>,
+    pub relations: Vec<IssueRelation>,
+}
+
 pub fn validate_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() || slug.len() > 64 {
         return Err("identifier must be 1..=64 characters".to_string());

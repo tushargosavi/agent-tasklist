@@ -155,6 +155,12 @@ pub enum Commands {
         action: MetaAction,
     },
 
+    /// Show epic/parent hierarchy and dependency tree for the project or an issue
+    Tree {
+        /// Optional root issue ID (shows whole project tree if omitted)
+        id: Option<String>,
+    },
+
     /// Stream live issue events from the server via SSE
     Watch {
         /// Stream events across all projects instead of only the active project

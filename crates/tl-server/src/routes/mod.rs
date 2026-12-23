@@ -21,6 +21,7 @@ pub fn api_router() -> Router<AppState> {
             post(issues::create_issue).get(issues::list_issues),
         )
         .route("/projects/{project}/issues/ready", get(issues::ready_issues))
+        .route("/projects/{project}/graph", get(issues::project_graph))
         .route(
             "/issues/{id}",
             get(issues::get_issue)

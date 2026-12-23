@@ -147,6 +147,16 @@ impl ApiClient {
         Self::decode(resp).await
     }
 
+    pub async fn project_graph(&self, project: &str) -> Result<ProjectGraph> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/projects/{}/graph", project)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
     pub async fn get_issue(&self, id: &str) -> Result<IssueDetail> {
         let resp = self
             .http

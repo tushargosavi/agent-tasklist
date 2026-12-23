@@ -12,7 +12,10 @@
     projects: [],
     projectId: localStorage.getItem(STORAGE_PROJECT) || "",
     issues: [],
-    view: localStorage.getItem(STORAGE_VIEW) === "table" ? "table" : "board",
+    graph: null,
+    view: ["board", "table", "graph"].includes(localStorage.getItem(STORAGE_VIEW))
+      ? localStorage.getItem(STORAGE_VIEW)
+      : "board",
     sortKey: "priority",
     sortDir: "asc",
     filters: {
@@ -35,6 +38,7 @@
   const projectSelect = document.getElementById("project-select");
   const btnViewBoard = document.getElementById("btn-view-board");
   const btnViewTable = document.getElementById("btn-view-table");
+  const btnViewGraph = document.getElementById("btn-view-graph");
   const btnRefresh = document.getElementById("btn-refresh");
   const btnAuth = document.getElementById("btn-auth");
   const btnNewIssue = document.getElementById("btn-new-issue");
@@ -48,6 +52,8 @@
   const boardView = document.getElementById("board-view");
   const tableView = document.getElementById("table-view");
   const tableBody = document.getElementById("table-body");
+  const graphView = document.getElementById("graph-view");
+  const graphCanvas = document.getElementById("graph-canvas");
   const emptyStateEl = document.getElementById("empty-state");
 
   const authDialog = document.getElementById("auth-dialog");
@@ -345,6 +351,9 @@
       state.issues = await apiFetch(
         `/projects/${encodeURIComponent(state.projectId)}/issues?${qs}`
       );
+      if (state.view === "graph") {
+        state.graph = await apiFetch(`/projects/${encodeURIComponent(state.projectId)}/graph`);
+      }
       render();
     } catch (err) {
       if (err.message !== "Unauthorized" && err.message !== "Missing API token") {
@@ -354,11 +363,16 @@
   }
 
   function setView(view) {
-    state.view = view === "table" ? "table" : "board";
+    state.view = ["board", "table", "graph"].includes(view) ? view : "board";
     localStorage.setItem(STORAGE_VIEW, state.view);
     btnViewBoard.setAttribute("aria-pressed", String(state.view === "board"));
     btnViewTable.setAttribute("aria-pressed", String(state.view === "table"));
-    render();
+    btnViewGraph.setAttribute("aria-pressed", String(state.view === "graph"));
+    if (state.view === "graph" && state.projectId && !state.graph) {
+      loadIssues();
+    } else {
+      render();
+    }
   }
 
   function parseIssueNum(id) {
@@ -592,6 +606,188 @@
     }
   }
 
+  function svgEl(tag, attrs = {}, text = null) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== null && v !== undefined) node.setAttribute(k, String(v));
+    }
+    if (text !== null) node.textContent = text;
+    return node;
+  }
+
+  function renderGraph() {
+    graphCanvas.innerHTML = "";
+    const graph = state.graph;
+    if (!graph || !graph.issues || graph.issues.length === 0) {
+      graphCanvas.append(el("p", { class: "muted" }, "No issues to visualize."));
+      return;
+    }
+
+    const visibleIds = new Set(state.issues.map((i) => i.id));
+    const issues = graph.issues.filter((i) => visibleIds.size === 0 || visibleIds.has(i.id));
+    const idSet = new Set(issues.map((i) => i.id));
+    const relations = (graph.relations || []).filter(
+      (r) => idSet.has(r.from_issue_id) && idSet.has(r.to_issue_id)
+    );
+
+    // Directed dependency edges for topological layering:
+    // parent: parent -> child; blocked_by: blocker -> blocked
+    const incoming = Object.fromEntries(issues.map((i) => [i.id, []]));
+    for (const r of relations) {
+      if (r.relation_type === "parent" || r.relation_type === "blocked_by") {
+        incoming[r.from_issue_id].push(r.to_issue_id);
+      }
+    }
+
+    const depth = {};
+    function getDepth(id, stack = new Set()) {
+      if (depth[id] !== undefined) return depth[id];
+      if (stack.has(id)) return 0;
+      stack.add(id);
+      const parents = incoming[id] || [];
+      let d = 0;
+      for (const p of parents) {
+        d = Math.max(d, getDepth(p, stack) + 1);
+      }
+      stack.delete(id);
+      depth[id] = d;
+      return d;
+    }
+
+    const layers = new Map();
+    for (const issue of issues) {
+      const d = getDepth(issue.id);
+      if (!layers.has(d)) layers.set(d, []);
+      layers.get(d).push(issue);
+    }
+
+    const nodeW = 220;
+    const nodeH = 66;
+    const colGap = 80;
+    const rowGap = 24;
+    const pad = 28;
+
+    const sortedCols = [...layers.keys()].sort((a, b) => a - b);
+    const positions = {};
+    let maxRows = 1;
+    sortedCols.forEach((col, colIdx) => {
+      const list = layers.get(col);
+      maxRows = Math.max(maxRows, list.length);
+      list.forEach((issue, rowIdx) => {
+        positions[issue.id] = {
+          x: pad + colIdx * (nodeW + colGap),
+          y: pad + rowIdx * (nodeH + rowGap),
+        };
+      });
+    });
+
+    const width = Math.max(600, pad * 2 + sortedCols.length * nodeW + Math.max(0, sortedCols.length - 1) * colGap);
+    const height = Math.max(320, pad * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap);
+
+    const svg = svgEl("svg", { width, height, viewBox: `0 0 ${width} ${height}` });
+    const defs = svgEl("defs");
+    for (const [id, color] of [
+      ["arrow-parent", "#6c8cff"],
+      ["arrow-blocked", "#f6b73c"],
+      ["arrow-relates", "#9aa3b8"],
+    ]) {
+      const marker = svgEl("marker", {
+        id,
+        viewBox: "0 0 10 10",
+        refX: 9,
+        refY: 5,
+        markerWidth: 6,
+        markerHeight: 6,
+        orient: "auto-start-reverse",
+      });
+      marker.append(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: color }));
+      defs.append(marker);
+    }
+    svg.append(defs);
+
+    // Draw edges
+    for (const r of relations) {
+      const isDir = r.relation_type === "parent" || r.relation_type === "blocked_by";
+      const src = positions[isDir ? r.to_issue_id : r.from_issue_id];
+      const dst = positions[isDir ? r.from_issue_id : r.to_issue_id];
+      if (!src || !dst) continue;
+
+      const x1 = src.x + nodeW;
+      const y1 = src.y + nodeH / 2;
+      const x2 = dst.x;
+      const y2 = dst.y + nodeH / 2;
+      const cx = (x1 + x2) / 2;
+      const d = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
+
+      let stroke = "#9aa3b8";
+      let dash = "3 4";
+      let markerEnd = "url(#arrow-relates)";
+      if (r.relation_type === "parent") {
+        stroke = "#6c8cff";
+        dash = "6 4";
+        markerEnd = "url(#arrow-parent)";
+      } else if (r.relation_type === "blocked_by") {
+        stroke = "#f6b73c";
+        dash = null;
+        markerEnd = "url(#arrow-blocked)";
+      }
+
+      svg.append(
+        svgEl("path", {
+          d,
+          fill: "none",
+          stroke,
+          "stroke-width": 1.8,
+          "stroke-dasharray": dash,
+          "marker-end": markerEnd,
+        })
+      );
+    }
+
+    // Draw nodes
+    const stateColors = {
+      open: "#6c8cff",
+      processing: "#f6b73c",
+      review: "#c084fc",
+      done: "#3ddc97",
+      closed: "#7a8499",
+    };
+
+    for (const issue of issues) {
+      const pos = positions[issue.id];
+      const g = svgEl("g", {
+        class: "graph-node",
+        transform: `translate(${pos.x}, ${pos.y})`,
+      });
+      g.addEventListener("click", () => openIssueDetail(issue.id));
+
+      g.append(svgEl("rect", { width: nodeW, height: nodeH }));
+      g.append(
+        svgEl("rect", {
+          x: 0,
+          y: 0,
+          width: 5,
+          height: nodeH,
+          fill: stateColors[issue.state] || "#6c8cff",
+          rx: 2,
+        })
+      );
+      g.append(svgEl("text", { x: 14, y: 22, class: "g-id" }, issue.id));
+      g.append(
+        svgEl(
+          "text",
+          { x: nodeW - 10, y: 22, class: "g-meta", "text-anchor": "end" },
+          `P${issue.priority} · ${issue.state}`
+        )
+      );
+      const shortTitle = issue.title.length > 28 ? `${issue.title.slice(0, 27)}…` : issue.title;
+      g.append(svgEl("text", { x: 14, y: 45, class: "g-title" }, shortTitle));
+      svg.append(g);
+    }
+
+    graphCanvas.append(svg);
+  }
+
   function render() {
     const count = state.issues.length;
     issueCountEl.textContent = `${count} issue${count === 1 ? "" : "s"}`;
@@ -599,6 +795,7 @@
     if (!state.projectId) {
       boardView.classList.add("hidden");
       tableView.classList.add("hidden");
+      graphView.classList.add("hidden");
       emptyStateEl.textContent = state.token
         ? "No projects found. Create one with `tl init <slug>`."
         : "Set your API token to load projects.";
@@ -607,14 +804,16 @@
     }
 
     emptyStateEl.classList.add("hidden");
+    boardView.classList.toggle("hidden", state.view !== "board");
+    tableView.classList.toggle("hidden", state.view !== "table");
+    graphView.classList.toggle("hidden", state.view !== "graph");
+
     if (state.view === "board") {
-      boardView.classList.remove("hidden");
-      tableView.classList.add("hidden");
       renderBoard();
-    } else {
-      boardView.classList.add("hidden");
-      tableView.classList.remove("hidden");
+    } else if (state.view === "table") {
       renderTable();
+    } else {
+      renderGraph();
     }
   }
 
@@ -628,6 +827,7 @@
 
   btnViewBoard.addEventListener("click", () => setView("board"));
   btnViewTable.addEventListener("click", () => setView("table"));
+  btnViewGraph.addEventListener("click", () => setView("graph"));
   btnRefresh.addEventListener("click", () => loadIssues());
   btnAuth.addEventListener("click", () => openAuthModal());
   authClose.addEventListener("click", () => authDialog.close());

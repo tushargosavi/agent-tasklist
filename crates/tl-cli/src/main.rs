@@ -624,6 +624,16 @@ async fn run() -> Result<()> {
             }
         },
 
+        Commands::Tree { id } => {
+            let project = cfg.require_project()?;
+            let graph = client.project_graph(project).await?;
+            if args.json {
+                print_json(&graph)?;
+            } else {
+                output::print_tree(&graph, id.as_deref());
+            }
+        }
+
         Commands::Watch { all_projects } => {
             let project = if all_projects {
                 None

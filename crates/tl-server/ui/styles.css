@@ -921,3 +921,91 @@ th[aria-sort="descending"] .sort-btn::after {
   color: var(--err);
   background: color-mix(in srgb, var(--err) 12%, transparent);
 }
+
+/* Dependency Graph View */
+.graph-wrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.legend-line {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  vertical-align: middle;
+  margin-right: 0.3rem;
+}
+
+.legend-parent {
+  border-top: 2px dashed var(--accent);
+}
+
+.legend-blocked {
+  border-top: 2px solid var(--warn);
+}
+
+.legend-relates {
+  border-top: 2px dotted var(--muted);
+}
+
+.graph-canvas {
+  overflow: auto;
+  min-height: 360px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem;
+}
+
+.graph-node {
+  cursor: pointer;
+}
+
+.graph-node rect {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.5;
+  rx: 8;
+  transition: stroke 0.12s ease;
+}
+
+.graph-node:hover rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.graph-node text {
+  fill: var(--text);
+  font-family: var(--font);
+}
+
+.graph-node .g-id {
+  fill: var(--accent);
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.graph-node .g-meta {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.graph-node .g-title {
+  font-size: 12px;
+  font-weight: 500;
+}

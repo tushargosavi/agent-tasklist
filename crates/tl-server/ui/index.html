@@ -32,6 +32,9 @@
         <button type="button" id="btn-view-table" class="btn btn-toggle" data-view="table" aria-pressed="false">
           Table
         </button>
+        <button type="button" id="btn-view-graph" class="btn btn-toggle" data-view="graph" aria-pressed="false">
+          Graph
+        </button>
       </div>
       <button type="button" id="btn-refresh" class="btn btn-ghost" title="Refresh issues">
         Refresh
@@ -120,6 +123,15 @@
         </thead>
         <tbody id="table-body"></tbody>
       </table>
+    </section>
+
+    <section id="graph-view" class="graph-wrap hidden" aria-label="Dependency and epic graph">
+      <div class="graph-legend">
+        <span><span class="legend-line legend-parent"></span> parent → child</span>
+        <span><span class="legend-line legend-blocked"></span> blocker → blocked</span>
+        <span><span class="legend-line legend-relates"></span> relates / duplicates</span>
+      </div>
+      <div id="graph-canvas" class="graph-canvas"></div>
     </section>
 
     <div id="empty-state" class="empty-state hidden"></div>
