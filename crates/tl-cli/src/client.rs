@@ -1,0 +1,295 @@
+use anyhow::{anyhow, Context, Result};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
+use reqwest::{Client, Response};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use tl_core::*;
+
+pub struct ApiClient {
+    base_url: String,
+    http: Client,
+}
+
+impl ApiClient {
+    pub fn new(base_url: &str, token: &str) -> Result<Self> {
+        let mut headers = HeaderMap::new();
+        let auth_val = HeaderValue::from_str(&format!("Bearer {}", token))
+            .context("API token contains invalid HTTP header characters")?;
+        headers.insert(AUTHORIZATION, auth_val);
+
+        let http = Client::builder()
+            .default_headers(headers)
+            .build()
+            .context("failed to initialize HTTP client")?;
+
+        Ok(Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            http,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/api/v1{}", self.base_url, path)
+    }
+
+    async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
+        let status = resp.status();
+        let text = resp.text().await.context("failed to read response body")?;
+        if status.is_success() {
+            serde_json::from_str(&text)
+                .with_context(|| format!("failed to parse JSON response: {}", text))
+        } else {
+            if let Ok(env) = serde_json::from_str::<ApiErrorEnvelope>(&text) {
+                Err(anyhow!(
+                    "[{} {}] {}",
+                    status.as_u16(),
+                    env.error.code,
+                    env.error.message
+                ))
+            } else {
+                Err(anyhow!("[{}] {}", status.as_u16(), text))
+            }
+        }
+    }
+
+    async fn check_empty(resp: Response) -> Result<()> {
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let text = resp.text().await.unwrap_or_default();
+        if let Ok(env) = serde_json::from_str::<ApiErrorEnvelope>(&text) {
+            Err(anyhow!(
+                "[{} {}] {}",
+                status.as_u16(),
+                env.error.code,
+                env.error.message
+            ))
+        } else {
+            Err(anyhow!("[{}] {}", status.as_u16(), text))
+        }
+    }
+
+    pub async fn create_project(&self, req: &CreateProjectRequest) -> Result<Project> {
+        let resp = self
+            .http
+            .post(self.url("/projects"))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn list_projects(&self) -> Result<Vec<Project>> {
+        let resp = self
+            .http
+            .get(self.url("/projects"))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn delete_project(&self, slug: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/projects/{}", slug)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::check_empty(resp).await
+    }
+
+    pub async fn create_issue(
+        &self,
+        project: &str,
+        req: &CreateIssueRequest,
+    ) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/projects/{}/issues", project)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn list_issues(
+        &self,
+        project: &str,
+        query: &ListIssuesQuery,
+    ) -> Result<Vec<Issue>> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/projects/{}/issues", project)))
+            .query(query)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn ready_issues(
+        &self,
+        project: &str,
+        query: &ReadyIssuesQuery,
+    ) -> Result<Vec<Issue>> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/projects/{}/issues/ready", project)))
+            .query(query)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn get_issue(&self, id: &str) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/issues/{}", id)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn update_issue(
+        &self,
+        id: &str,
+        req: &UpdateIssueRequest,
+    ) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .patch(self.url(&format!("/issues/{}", id)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn delete_issue(&self, id: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/issues/{}", id)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::check_empty(resp).await
+    }
+
+    pub async fn claim_issue(&self, id: &str, assignee: &str) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/claim", id)))
+            .json(&ClaimIssueRequest {
+                assignee: assignee.to_string(),
+            })
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn unclaim_issue(&self, id: &str, reopen: bool) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/unclaim", id)))
+            .json(&UnclaimIssueRequest {
+                reopen: Some(reopen),
+            })
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn add_relation(&self, id: &str, req: &RelationRequest) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/relations", id)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn remove_relation(&self, id: &str, req: &RelationRequest) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/issues/{}/relations", id)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn add_log(&self, id: &str, req: &AddLogRequest) -> Result<SessionLog> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/logs", id)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn add_commit(&self, id: &str, req: &AddCommitRequest) -> Result<CommitRef> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/commits", id)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn add_session(&self, id: &str, req: &AddSessionRequest) -> Result<IssueSession> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/sessions", id)))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn set_metadata(
+        &self,
+        id: &str,
+        entries: BTreeMap<String, String>,
+    ) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .put(self.url(&format!("/issues/{}/meta", id)))
+            .json(&SetMetadataRequest { entries })
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn delete_metadata(&self, id: &str, key: &str) -> Result<IssueDetail> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/issues/{}/meta/{}", id, key)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+}
+
+pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}

@@ -1,0 +1,480 @@
+use axum::body::{Body, Bytes};
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use std::sync::Arc;
+use tl_core::*;
+use tl_server::{build_router, db, AppState};
+use tower::ServiceExt;
+
+const TEST_TOKEN: &str = "test-secret-token";
+
+async fn test_app() -> axum::Router {
+    let pool = db::init_pool(":memory:").await.unwrap();
+    build_router(AppState {
+        pool,
+        api_token: Arc::new(TEST_TOKEN.to_string()),
+    })
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, Bytes) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        builder = builder.header("authorization", format!("Bearer {}", t));
+    }
+    let req = if let Some(b) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes)
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> T {
+    serde_json::from_slice(bytes).unwrap()
+}
+
+#[tokio::test]
+async fn auth_and_health() {
+    let app = test_app().await;
+
+    let (status, _) = send_json(&app, Method::GET, "/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/projects", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/projects", Some("wrong"), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn end_to_end_workflow_ready_claim_cycles_logs_commits() {
+    let app = test_app().await;
+
+    // 1. Create project
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "tasklist", "prefix": "tl", "name": "Tasklist" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let proj: Project = parse(&body);
+    assert_eq!(proj.id, "tasklist");
+    assert_eq!(proj.prefix, "tl");
+
+    // Duplicate project -> 409
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "tasklist" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 2. Create blocker issue (tl-1) and dependent issue (tl-2)
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/tasklist/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "title": "Design SQL schema",
+            "issue_type": "task",
+            "priority": 1,
+            "tags": ["db", "mvp"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let i1: IssueDetail = parse(&body);
+    assert_eq!(i1.issue.id, "tl-1");
+    assert_eq!(i1.issue.tags, vec!["db", "mvp"]);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/tasklist/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "title": "Optimize SQL parser",
+            "issue_type": "perf-spike",
+            "priority": 0,
+            "blocked_by": ["tl-1"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let i2: IssueDetail = parse(&body);
+    assert_eq!(i2.issue.id, "tl-2");
+    assert_eq!(i2.issue.issue_type, IssueType::Custom("perf-spike".into()));
+
+    // 3. Ready queue should only contain tl-1 (tl-2 is blocked by tl-1 even though P0)
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/tasklist/issues/ready",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ready: Vec<Issue> = parse(&body);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id, "tl-1");
+
+    // 4. Cycle detection: tl-1 blocked_by tl-2 should fail with 409
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-1/relations",
+        Some(TEST_TOKEN),
+        Some(json!({ "relation_type": "blocked_by", "target_id": "tl-2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 5. Claim tl-1 -> succeeds; second claim -> 409
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-1/claim",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "agent-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let claimed: IssueDetail = parse(&body);
+    assert_eq!(claimed.issue.assignee.as_deref(), Some("agent-1"));
+    assert_eq!(claimed.issue.state, IssueState::Processing);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-1/claim",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "agent-2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 6. Add log and commit to tl-1
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-1/logs",
+        Some(TEST_TOKEN),
+        Some(json!({ "author": "agent-1", "message": "Schema migrations implemented" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-1/commits",
+        Some(TEST_TOKEN),
+        Some(json!({ "sha": "abc1234", "branch": "main", "message": "init schema" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 7. Complete tl-1 -> sets closed_at and unblocks tl-2
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/issues/tl-1",
+        Some(TEST_TOKEN),
+        Some(json!({ "state": "done" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let done: IssueDetail = parse(&body);
+    assert_eq!(done.issue.state, IssueState::Done);
+    assert!(done.issue.closed_at.is_some());
+    assert_eq!(done.logs.len(), 1);
+    assert_eq!(done.commits.len(), 1);
+
+    // Ready queue should now return tl-2!
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/tasklist/issues/ready",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ready: Vec<Issue> = parse(&body);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id, "tl-2");
+
+    // 8. Claim & unclaim tl-2
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-2/claim",
+        Some(TEST_TOKEN),
+        Some(json!({ "assignee": "agent-2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/tl-2/unclaim",
+        Some(TEST_TOKEN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let unclaimed: IssueDetail = parse(&body);
+    assert!(unclaimed.issue.assignee.is_none());
+    assert_eq!(unclaimed.issue.state, IssueState::Open);
+}
+
+#[tokio::test]
+async fn sessions_prs_and_custom_metadata_querying() {
+    let app = test_app().await;
+
+    // Create project
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "mlir", "prefix": "mlir" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Create issue 1 with PR and metadata
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/mlir/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "title": "Vectorize conv2d pass",
+            "pr_id": "#42",
+            "pr_url": "https://github.com/org/repo/pull/42",
+            "metadata": {
+                "dialect": "linalg",
+                "target": "gpu"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let i1: IssueDetail = parse(&body);
+    assert_eq!(i1.issue.id, "mlir-1");
+    assert_eq!(i1.issue.pr_id.as_deref(), Some("#42"));
+    assert_eq!(
+        i1.issue.pr_url.as_deref(),
+        Some("https://github.com/org/repo/pull/42")
+    );
+    assert_eq!(i1.issue.metadata.get("dialect").map(String::as_str), Some("linalg"));
+    assert_eq!(i1.issue.metadata.get("target").map(String::as_str), Some("gpu"));
+
+    // Create issue 2 with different metadata
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/mlir/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "title": "Lower affine loops",
+            "metadata": {
+                "dialect": "affine",
+                "target": "cpu"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let i2: IssueDetail = parse(&body);
+    assert_eq!(i2.issue.id, "mlir-2");
+
+    // Record a session on mlir-1
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/issues/mlir-1/sessions",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "session_id": "sess-abc-123",
+            "machine_name": "gpu-box-01",
+            "author": "claude-1",
+            "summary": "Implemented tile-and-fuse; all lit tests pass."
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sess: IssueSession = parse(&body);
+    assert_eq!(sess.session_id, "sess-abc-123");
+    assert_eq!(sess.machine_name, "gpu-box-01");
+    assert_eq!(
+        sess.summary.as_deref(),
+        Some("Implemented tile-and-fuse; all lit tests pass.")
+    );
+
+    // Fetch mlir-1 detail and verify session is attached
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/issues/mlir-1",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: IssueDetail = parse(&body);
+    assert_eq!(detail.sessions.len(), 1);
+    assert_eq!(detail.sessions[0].session_id, "sess-abc-123");
+
+    // Upsert metadata via PUT /meta
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/issues/mlir-1/meta",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "entries": {
+                "env": "prod",
+                "target": "cuda"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated: IssueDetail = parse(&body);
+    assert_eq!(updated.issue.metadata.get("target").map(String::as_str), Some("cuda"));
+    assert_eq!(updated.issue.metadata.get("env").map(String::as_str), Some("prod"));
+    assert_eq!(updated.issue.metadata.get("dialect").map(String::as_str), Some("linalg"));
+
+    // Query by single metadata key=value
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/mlir/issues?meta=dialect=linalg",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<Issue> = parse(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "mlir-1");
+
+    // Query by multiple comma-separated metadata filters
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/mlir/issues?meta=dialect=linalg,target=cuda",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<Issue> = parse(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "mlir-1");
+
+    // Query by metadata key existence
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/mlir/issues?meta=env",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let found: Vec<Issue> = parse(&body);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "mlir-1");
+
+    // Query ready queue by metadata
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/mlir/issues/ready?meta=dialect=affine",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ready: Vec<Issue> = parse(&body);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id, "mlir-2");
+
+    // Query by pr_id, session_id, machine_name
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/mlir/issues?pr_id=%2342",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let by_pr: Vec<Issue> = parse(&body);
+    assert_eq!(by_pr.len(), 1);
+    assert_eq!(by_pr[0].id, "mlir-1");
+
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/mlir/issues?session_id=sess-abc-123&machine_name=gpu-box-01",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let by_sess: Vec<Issue> = parse(&body);
+    assert_eq!(by_sess.len(), 1);
+    assert_eq!(by_sess[0].id, "mlir-1");
+
+    // Delete metadata key
+    let (status, body) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/v1/issues/mlir-1/meta/env",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let after_del: IssueDetail = parse(&body);
+    assert!(!after_del.issue.metadata.contains_key("env"));
+}

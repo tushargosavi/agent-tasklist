@@ -1,0 +1,1260 @@
+use crate::error::AppError;
+use chrono::{DateTime, Utc};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::str::FromStr;
+use tl_core::*;
+
+pub async fn init_pool(db_path: &str) -> Result<SqlitePool, sqlx::Error> {
+    let is_memory = db_path == ":memory:" || db_path == "sqlite::memory:";
+    let options = if is_memory {
+        SqliteConnectOptions::new()
+            .in_memory(true)
+            .foreign_keys(true)
+    } else {
+        SqliteConnectOptions::new()
+            .filename(db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true)
+    };
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(if is_memory { 1 } else { 5 })
+        .connect_with(options)
+        .await?;
+
+    sqlx::migrate!("./migrations").run(&pool).await?;
+    Ok(pool)
+}
+
+fn parse_dt(s: &str) -> Result<DateTime<Utc>, AppError> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| AppError::Internal(format!("invalid timestamp in db: {}", e)))
+}
+
+fn row_to_project(row: &sqlx::sqlite::SqliteRow) -> Result<Project, AppError> {
+    Ok(Project {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        prefix: row.try_get("prefix")?,
+        description: row.try_get("description")?,
+        created_at: parse_dt(row.try_get("created_at")?)?,
+        updated_at: parse_dt(row.try_get("updated_at")?)?,
+    })
+}
+
+fn row_to_issue(
+    row: &sqlx::sqlite::SqliteRow,
+    tags: Vec<String>,
+    metadata: BTreeMap<String, String>,
+) -> Result<Issue, AppError> {
+    let type_str: String = row.try_get("issue_type")?;
+    let state_str: String = row.try_get("state")?;
+    let priority_i64: i64 = row.try_get("priority")?;
+    let closed_str: Option<String> = row.try_get("closed_at")?;
+
+    Ok(Issue {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        title: row.try_get("title")?,
+        description: row.try_get("description")?,
+        issue_type: IssueType::from_str(&type_str)
+            .map_err(|e| AppError::Internal(format!("corrupt issue_type: {}", e)))?,
+        state: IssueState::from_str(&state_str)
+            .map_err(|e| AppError::Internal(format!("corrupt state: {}", e)))?,
+        priority: priority_i64 as u8,
+        assignee: row.try_get("assignee")?,
+        pr_id: row.try_get("pr_id")?,
+        pr_url: row.try_get("pr_url")?,
+        tags,
+        metadata,
+        created_at: parse_dt(row.try_get("created_at")?)?,
+        updated_at: parse_dt(row.try_get("updated_at")?)?,
+        closed_at: closed_str.as_deref().map(parse_dt).transpose()?,
+    })
+}
+
+fn normalize_tags(tags: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for t in tags {
+        let cleaned = t.trim().to_ascii_lowercase();
+        if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
+            out.push(cleaned);
+        }
+    }
+    out.sort();
+    out
+}
+
+async fn load_tags_map(
+    pool: &SqlitePool,
+    issue_ids: &[String],
+) -> Result<HashMap<String, Vec<String>>, AppError> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    if issue_ids.is_empty() {
+        return Ok(map);
+    }
+
+    let mut qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT issue_id, tag FROM issue_tags WHERE issue_id IN (");
+    let mut sep = qb.separated(", ");
+    for id in issue_ids {
+        sep.push_bind(id);
+    }
+    sep.push_unseparated(") ORDER BY tag ASC");
+
+    let rows = qb.build().fetch_all(pool).await?;
+    for row in rows {
+        let issue_id: String = row.try_get("issue_id")?;
+        let tag: String = row.try_get("tag")?;
+        map.entry(issue_id).or_default().push(tag);
+    }
+    Ok(map)
+}
+
+async fn load_metadata_map(
+    pool: &SqlitePool,
+    issue_ids: &[String],
+) -> Result<HashMap<String, BTreeMap<String, String>>, AppError> {
+    let mut map: HashMap<String, BTreeMap<String, String>> = HashMap::new();
+    if issue_ids.is_empty() {
+        return Ok(map);
+    }
+
+    let mut qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT issue_id, key, value FROM issue_metadata WHERE issue_id IN (");
+    let mut sep = qb.separated(", ");
+    for id in issue_ids {
+        sep.push_bind(id);
+    }
+    sep.push_unseparated(") ORDER BY key ASC");
+
+    let rows = qb.build().fetch_all(pool).await?;
+    for row in rows {
+        let issue_id: String = row.try_get("issue_id")?;
+        let key: String = row.try_get("key")?;
+        let value: String = row.try_get("value")?;
+        map.entry(issue_id).or_default().insert(key, value);
+    }
+    Ok(map)
+}
+
+fn clean_opt_str(val: Option<String>) -> Option<String> {
+    val.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn validate_metadata_entries(entries: &BTreeMap<String, String>) -> Result<(), AppError> {
+    for key in entries.keys() {
+        validate_meta_key(key).map_err(AppError::BadRequest)?;
+    }
+    Ok(())
+}
+
+fn apply_meta_filters(qb: &mut QueryBuilder<'_, Sqlite>, raw: &str) -> Result<(), AppError> {
+    for part in raw.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = item.split_once('=') {
+            let key = k.trim();
+            validate_meta_key(key).map_err(AppError::BadRequest)?;
+            qb.push(" AND EXISTS (SELECT 1 FROM issue_metadata m WHERE m.issue_id = i.id AND m.key = ");
+            qb.push_bind(key.to_string());
+            qb.push(" AND m.value = ");
+            qb.push_bind(v.to_string());
+            qb.push(")");
+        } else {
+            validate_meta_key(item).map_err(AppError::BadRequest)?;
+            qb.push(" AND EXISTS (SELECT 1 FROM issue_metadata m WHERE m.issue_id = i.id AND m.key = ");
+            qb.push_bind(item.to_string());
+            qb.push(")");
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_project_exists(pool: &SqlitePool, project_id: &str) -> Result<(), AppError> {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?1")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!(
+            "project '{}' not found",
+            project_id
+        )));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+pub async fn create_project(
+    pool: &SqlitePool,
+    req: CreateProjectRequest,
+) -> Result<Project, AppError> {
+    validate_slug(&req.id).map_err(AppError::BadRequest)?;
+    let prefix = req
+        .prefix
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_prefix_for_slug(&req.id));
+    validate_slug(&prefix).map_err(|e| AppError::BadRequest(format!("invalid prefix: {}", e)))?;
+
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&req.id)
+        .to_string();
+
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "INSERT INTO projects (id, name, prefix, description, next_issue_seq, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+    )
+    .bind(&req.id)
+    .bind(&name)
+    .bind(&prefix)
+    .bind(&req.description)
+    .bind(&now)
+    .execute(pool)
+    .await;
+
+    match res {
+        Ok(_) => get_project(pool, &req.id).await,
+        Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => Err(
+            AppError::Conflict(format!("project '{}' already exists", req.id)),
+        ),
+        Err(e) => Err(AppError::Database(e)),
+    }
+}
+
+pub async fn list_projects(pool: &SqlitePool) -> Result<Vec<Project>, AppError> {
+    let rows = sqlx::query("SELECT * FROM projects ORDER BY created_at ASC")
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(row_to_project).collect()
+}
+
+pub async fn get_project(pool: &SqlitePool, id: &str) -> Result<Project, AppError> {
+    let row = sqlx::query("SELECT * FROM projects WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("project '{}' not found", id)))?;
+    row_to_project(&row)
+}
+
+pub async fn delete_project(pool: &SqlitePool, id: &str) -> Result<(), AppError> {
+    let res = sqlx::query("DELETE FROM projects WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("project '{}' not found", id)));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Issues
+// ---------------------------------------------------------------------------
+
+pub async fn create_issue(
+    pool: &SqlitePool,
+    project_id: &str,
+    req: CreateIssueRequest,
+) -> Result<IssueDetail, AppError> {
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(AppError::BadRequest("title cannot be empty".to_string()));
+    }
+    let priority = req.priority.unwrap_or(DEFAULT_PRIORITY);
+    validate_priority(priority).map_err(AppError::BadRequest)?;
+    validate_metadata_entries(&req.metadata)?;
+
+    let issue_type = req.issue_type.unwrap_or_default();
+    let state = req.state.unwrap_or_default();
+    let pr_id = clean_opt_str(req.pr_id);
+    let pr_url = clean_opt_str(req.pr_url);
+    let now = Utc::now().to_rfc3339();
+    let closed_at = if state.is_terminal() {
+        Some(now.clone())
+    } else {
+        None
+    };
+
+    let mut tx = pool.begin().await?;
+
+    let proj_row = sqlx::query(
+        "UPDATE projects
+         SET next_issue_seq = next_issue_seq + 1, updated_at = ?1
+         WHERE id = ?2
+         RETURNING prefix, next_issue_seq - 1 AS seq",
+    )
+    .bind(&now)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("project '{}' not found", project_id)))?;
+
+    let prefix: String = proj_row.try_get("prefix")?;
+    let seq: i64 = proj_row.try_get("seq")?;
+    let issue_id = format!("{}-{}", prefix, seq);
+
+    sqlx::query(
+        "INSERT INTO issues (id, project_id, title, description, issue_type, state, priority, assignee, pr_id, pr_url, created_at, updated_at, closed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+    )
+    .bind(&issue_id)
+    .bind(project_id)
+    .bind(title)
+    .bind(&req.description)
+    .bind(issue_type.as_str())
+    .bind(state.as_str())
+    .bind(priority as i64)
+    .bind(&req.assignee)
+    .bind(&pr_id)
+    .bind(&pr_url)
+    .bind(&now)
+    .bind(&closed_at)
+    .execute(&mut *tx)
+    .await?;
+
+    for tag in normalize_tags(&req.tags) {
+        sqlx::query("INSERT OR IGNORE INTO issue_tags (issue_id, tag) VALUES (?1, ?2)")
+            .bind(&issue_id)
+            .bind(&tag)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    for (k, v) in &req.metadata {
+        sqlx::query(
+            "INSERT INTO issue_metadata (issue_id, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(issue_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(&issue_id)
+        .bind(k)
+        .bind(v)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if let Some(parent_id) = req.parent_id {
+        ensure_issue_exists_tx(&mut tx, &parent_id).await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO issue_relations (from_issue_id, to_issue_id, relation_type, created_at)
+             VALUES (?1, ?2, 'parent', ?3)",
+        )
+        .bind(&issue_id)
+        .bind(&parent_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for blocker_id in req.blocked_by {
+        ensure_issue_exists_tx(&mut tx, &blocker_id).await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO issue_relations (from_issue_id, to_issue_id, relation_type, created_at)
+             VALUES (?1, ?2, 'blocked_by', ?3)",
+        )
+        .bind(&issue_id)
+        .bind(&blocker_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    get_issue_detail(pool, &issue_id).await
+}
+
+async fn ensure_issue_exists_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    issue_id: &str,
+) -> Result<(), AppError> {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM issues WHERE id = ?1")
+        .bind(issue_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!("issue '{}' not found", issue_id)));
+    }
+    Ok(())
+}
+
+pub async fn get_issue_detail(pool: &SqlitePool, id: &str) -> Result<IssueDetail, AppError> {
+    let row = sqlx::query("SELECT * FROM issues WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("issue '{}' not found", id)))?;
+
+    let ids = [id.to_string()];
+    let mut tags_map = load_tags_map(pool, &ids).await?;
+    let tags = tags_map.remove(id).unwrap_or_default();
+    let mut meta_map = load_metadata_map(pool, &ids).await?;
+    let metadata = meta_map.remove(id).unwrap_or_default();
+    let issue = row_to_issue(&row, tags, metadata)?;
+
+    let rel_rows = sqlx::query(
+        "SELECT from_issue_id, to_issue_id, relation_type, created_at
+         FROM issue_relations
+         WHERE from_issue_id = ?1 OR to_issue_id = ?1
+         ORDER BY created_at ASC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut relations = Vec::with_capacity(rel_rows.len());
+    for r in rel_rows {
+        let rtype: String = r.try_get("relation_type")?;
+        relations.push(IssueRelation {
+            from_issue_id: r.try_get("from_issue_id")?,
+            to_issue_id: r.try_get("to_issue_id")?,
+            relation_type: RelationType::from_str(&rtype)
+                .map_err(|e| AppError::Internal(format!("corrupt relation_type: {}", e)))?,
+            created_at: parse_dt(r.try_get("created_at")?)?,
+        });
+    }
+
+    let log_rows = sqlx::query(
+        "SELECT id, issue_id, author, message, created_at
+         FROM issue_logs
+         WHERE issue_id = ?1
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut logs = Vec::with_capacity(log_rows.len());
+    for r in log_rows {
+        logs.push(SessionLog {
+            id: r.try_get("id")?,
+            issue_id: r.try_get("issue_id")?,
+            author: r.try_get("author")?,
+            message: r.try_get("message")?,
+            created_at: parse_dt(r.try_get("created_at")?)?,
+        });
+    }
+
+    let commit_rows = sqlx::query(
+        "SELECT id, issue_id, branch, sha, message, created_at
+         FROM issue_commits
+         WHERE issue_id = ?1
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut commits = Vec::with_capacity(commit_rows.len());
+    for r in commit_rows {
+        commits.push(CommitRef {
+            id: r.try_get("id")?,
+            issue_id: r.try_get("issue_id")?,
+            branch: r.try_get("branch")?,
+            sha: r.try_get("sha")?,
+            message: r.try_get("message")?,
+            created_at: parse_dt(r.try_get("created_at")?)?,
+        });
+    }
+
+    let session_rows = sqlx::query(
+        "SELECT id, issue_id, session_id, machine_name, author, summary, created_at
+         FROM issue_sessions
+         WHERE issue_id = ?1
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut sessions = Vec::with_capacity(session_rows.len());
+    for r in session_rows {
+        sessions.push(IssueSession {
+            id: r.try_get("id")?,
+            issue_id: r.try_get("issue_id")?,
+            session_id: r.try_get("session_id")?,
+            machine_name: r.try_get("machine_name")?,
+            author: r.try_get("author")?,
+            summary: r.try_get("summary")?,
+            created_at: parse_dt(r.try_get("created_at")?)?,
+        });
+    }
+
+    Ok(IssueDetail {
+        issue,
+        relations,
+        logs,
+        commits,
+        sessions,
+    })
+}
+
+pub async fn list_issues(
+    pool: &SqlitePool,
+    project_id: &str,
+    query: ListIssuesQuery,
+) -> Result<Vec<Issue>, AppError> {
+    ensure_project_exists(pool, project_id).await?;
+
+    let mut qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT i.* FROM issues i WHERE i.project_id = ");
+    qb.push_bind(project_id);
+
+    if let Some(state) = query.state {
+        qb.push(" AND i.state = ");
+        qb.push_bind(state.as_str().to_string());
+    } else if !query.include_closed.unwrap_or(false) {
+        qb.push(" AND i.state NOT IN ('done', 'closed')");
+    }
+
+    if let Some(issue_type) = query.issue_type {
+        qb.push(" AND i.issue_type = ");
+        qb.push_bind(issue_type.as_str().to_string());
+    }
+
+    if let Some(priority) = query.priority {
+        validate_priority(priority).map_err(AppError::BadRequest)?;
+        qb.push(" AND i.priority = ");
+        qb.push_bind(priority as i64);
+    }
+    if let Some(min_p) = query.min_priority {
+        validate_priority(min_p).map_err(AppError::BadRequest)?;
+        qb.push(" AND i.priority >= ");
+        qb.push_bind(min_p as i64);
+    }
+    if let Some(max_p) = query.max_priority {
+        validate_priority(max_p).map_err(AppError::BadRequest)?;
+        qb.push(" AND i.priority <= ");
+        qb.push_bind(max_p as i64);
+    }
+
+    if let Some(assignee) = query.assignee {
+        qb.push(" AND i.assignee = ");
+        qb.push_bind(assignee);
+    } else if query.unassigned.unwrap_or(false) {
+        qb.push(" AND i.assignee IS NULL");
+    }
+
+    if let Some(tag) = query.tag {
+        qb.push(" AND EXISTS (SELECT 1 FROM issue_tags t WHERE t.issue_id = i.id AND t.tag = ");
+        qb.push_bind(tag.trim().to_ascii_lowercase());
+        qb.push(")");
+    }
+
+    if let Some(pr_id) = query.pr_id {
+        qb.push(" AND i.pr_id = ");
+        qb.push_bind(pr_id.trim().to_string());
+    }
+
+    if let Some(session_id) = query.session_id {
+        qb.push(" AND EXISTS (SELECT 1 FROM issue_sessions s WHERE s.issue_id = i.id AND s.session_id = ");
+        qb.push_bind(session_id.trim().to_string());
+        qb.push(")");
+    }
+
+    if let Some(machine_name) = query.machine_name {
+        qb.push(" AND EXISTS (SELECT 1 FROM issue_sessions s WHERE s.issue_id = i.id AND s.machine_name = ");
+        qb.push_bind(machine_name.trim().to_string());
+        qb.push(")");
+    }
+
+    if let Some(meta) = query.meta {
+        apply_meta_filters(&mut qb, &meta)?;
+    }
+
+    if let Some(q) = query.q {
+        let pattern = format!("%{}%", q);
+        qb.push(" AND (i.title LIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" OR COALESCE(i.description, '') LIKE ");
+        qb.push_bind(pattern);
+        qb.push(")");
+    }
+
+    let limit = query.limit.unwrap_or(100).min(500) as i64;
+    let offset = query.offset.unwrap_or(0) as i64;
+    qb.push(" ORDER BY i.priority ASC, i.created_at ASC LIMIT ");
+    qb.push_bind(limit);
+    qb.push(" OFFSET ");
+    qb.push_bind(offset);
+
+    let rows = qb.build().fetch_all(pool).await?;
+    hydrate_issues(pool, rows).await
+}
+
+pub async fn ready_issues(
+    pool: &SqlitePool,
+    project_id: &str,
+    query: ReadyIssuesQuery,
+) -> Result<Vec<Issue>, AppError> {
+    ensure_project_exists(pool, project_id).await?;
+
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT i.* FROM issues i
+         WHERE i.project_id = ",
+    );
+    qb.push_bind(project_id);
+    qb.push(
+        " AND i.state = 'open'
+          AND i.assignee IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM issue_relations r
+              JOIN issues blocker ON blocker.id = r.to_issue_id
+              WHERE r.from_issue_id = i.id
+                AND r.relation_type = 'blocked_by'
+                AND blocker.state NOT IN ('done', 'closed')
+          )",
+    );
+
+    if let Some(issue_type) = query.issue_type {
+        qb.push(" AND i.issue_type = ");
+        qb.push_bind(issue_type.as_str().to_string());
+    }
+
+    if let Some(tag) = query.tag {
+        qb.push(" AND EXISTS (SELECT 1 FROM issue_tags t WHERE t.issue_id = i.id AND t.tag = ");
+        qb.push_bind(tag.trim().to_ascii_lowercase());
+        qb.push(")");
+    }
+
+    if let Some(meta) = query.meta {
+        apply_meta_filters(&mut qb, &meta)?;
+    }
+
+    let limit = query.limit.unwrap_or(10).min(100) as i64;
+    qb.push(" ORDER BY i.priority ASC, i.created_at ASC LIMIT ");
+    qb.push_bind(limit);
+
+    let rows = qb.build().fetch_all(pool).await?;
+    hydrate_issues(pool, rows).await
+}
+
+async fn hydrate_issues(
+    pool: &SqlitePool,
+    rows: Vec<sqlx::sqlite::SqliteRow>,
+) -> Result<Vec<Issue>, AppError> {
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|r| r.try_get("id"))
+        .collect::<Result<_, _>>()?;
+    let mut tags_map = load_tags_map(pool, &ids).await?;
+    let mut meta_map = load_metadata_map(pool, &ids).await?;
+
+    let mut issues = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let tags = tags_map.remove(&id).unwrap_or_default();
+        let metadata = meta_map.remove(&id).unwrap_or_default();
+        issues.push(row_to_issue(&row, tags, metadata)?);
+    }
+    Ok(issues)
+}
+
+pub async fn update_issue(
+    pool: &SqlitePool,
+    id: &str,
+    req: UpdateIssueRequest,
+) -> Result<IssueDetail, AppError> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query("SELECT * FROM issues WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("issue '{}' not found", id)))?;
+
+    let current = row_to_issue(&row, Vec::new(), BTreeMap::new())?;
+
+    let title = match req.title {
+        Some(t) => {
+            let trimmed = t.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(AppError::BadRequest("title cannot be empty".to_string()));
+            }
+            trimmed
+        }
+        None => current.title,
+    };
+
+    let description = match req.description {
+        Some(d) => d,
+        None => current.description,
+    };
+
+    let issue_type = req.issue_type.unwrap_or(current.issue_type);
+    let priority = match req.priority {
+        Some(p) => {
+            validate_priority(p).map_err(AppError::BadRequest)?;
+            p
+        }
+        None => current.priority,
+    };
+
+    let assignee = match req.assignee {
+        Some(a) => a,
+        None => current.assignee,
+    };
+
+    let pr_id = match req.pr_id {
+        Some(p) => clean_opt_str(p),
+        None => current.pr_id,
+    };
+
+    let pr_url = match req.pr_url {
+        Some(u) => clean_opt_str(u),
+        None => current.pr_url,
+    };
+
+    if let Some(ref replace_meta) = req.metadata {
+        validate_metadata_entries(replace_meta)?;
+    }
+    validate_metadata_entries(&req.set_metadata)?;
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+
+    let (state, closed_at_str) = match req.state {
+        Some(new_state) => {
+            let closed = if new_state.is_terminal() {
+                Some(
+                    current
+                        .closed_at
+                        .map(|dt| dt.to_rfc3339())
+                        .unwrap_or_else(|| now_str.clone()),
+                )
+            } else {
+                None
+            };
+            (new_state, closed)
+        }
+        None => (
+            current.state,
+            current.closed_at.map(|dt| dt.to_rfc3339()),
+        ),
+    };
+
+    sqlx::query(
+        "UPDATE issues
+         SET title = ?1, description = ?2, issue_type = ?3, state = ?4,
+             priority = ?5, assignee = ?6, pr_id = ?7, pr_url = ?8,
+             updated_at = ?9, closed_at = ?10
+         WHERE id = ?11",
+    )
+    .bind(&title)
+    .bind(&description)
+    .bind(issue_type.as_str())
+    .bind(state.as_str())
+    .bind(priority as i64)
+    .bind(&assignee)
+    .bind(&pr_id)
+    .bind(&pr_url)
+    .bind(&now_str)
+    .bind(&closed_at_str)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(replace_tags) = req.tags {
+        sqlx::query("DELETE FROM issue_tags WHERE issue_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for tag in normalize_tags(&replace_tags) {
+            sqlx::query("INSERT OR IGNORE INTO issue_tags (issue_id, tag) VALUES (?1, ?2)")
+                .bind(id)
+                .bind(&tag)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    for tag in normalize_tags(&req.add_tags) {
+        sqlx::query("INSERT OR IGNORE INTO issue_tags (issue_id, tag) VALUES (?1, ?2)")
+            .bind(id)
+            .bind(&tag)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    for tag in normalize_tags(&req.remove_tags) {
+        sqlx::query("DELETE FROM issue_tags WHERE issue_id = ?1 AND tag = ?2")
+            .bind(id)
+            .bind(&tag)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    if let Some(replace_meta) = req.metadata {
+        sqlx::query("DELETE FROM issue_metadata WHERE issue_id = ?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for (k, v) in replace_meta {
+            sqlx::query(
+                "INSERT INTO issue_metadata (issue_id, key, value) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(issue_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(id)
+            .bind(&k)
+            .bind(&v)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    for (k, v) in req.set_metadata {
+        sqlx::query(
+            "INSERT INTO issue_metadata (issue_id, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(issue_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(id)
+        .bind(&k)
+        .bind(&v)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for k in req.remove_metadata {
+        sqlx::query("DELETE FROM issue_metadata WHERE issue_id = ?1 AND key = ?2")
+            .bind(id)
+            .bind(k.trim())
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
+    get_issue_detail(pool, id).await
+}
+
+pub async fn delete_issue(pool: &SqlitePool, id: &str) -> Result<(), AppError> {
+    let res = sqlx::query("DELETE FROM issues WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("issue '{}' not found", id)));
+    }
+    Ok(())
+}
+
+pub async fn claim_issue(
+    pool: &SqlitePool,
+    id: &str,
+    assignee: &str,
+) -> Result<IssueDetail, AppError> {
+    let assignee = assignee.trim();
+    if assignee.is_empty() {
+        return Err(AppError::BadRequest("assignee cannot be empty".to_string()));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let updated = sqlx::query(
+        "UPDATE issues
+         SET assignee = ?1,
+             state = CASE WHEN state = 'open' THEN 'processing' ELSE state END,
+             updated_at = ?2
+         WHERE id = ?3 AND assignee IS NULL",
+    )
+    .bind(assignee)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+
+    if updated.rows_affected() == 0 {
+        let existing: Option<Option<String>> =
+            sqlx::query_scalar("SELECT assignee FROM issues WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?;
+        match existing {
+            None => return Err(AppError::NotFound(format!("issue '{}' not found", id))),
+            Some(Some(owner)) => {
+                return Err(AppError::Conflict(format!(
+                    "issue '{}' is already claimed by '{}'",
+                    id, owner
+                )));
+            }
+            Some(None) => {
+                return Err(AppError::Conflict(format!(
+                    "issue '{}' could not be claimed due to concurrent update",
+                    id
+                )));
+            }
+        }
+    }
+
+    get_issue_detail(pool, id).await
+}
+
+pub async fn unclaim_issue(
+    pool: &SqlitePool,
+    id: &str,
+    reopen: bool,
+) -> Result<IssueDetail, AppError> {
+    let now = Utc::now().to_rfc3339();
+    let res = if reopen {
+        sqlx::query(
+            "UPDATE issues
+             SET assignee = NULL,
+                 state = CASE WHEN state = 'processing' THEN 'open' ELSE state END,
+                 updated_at = ?1
+             WHERE id = ?2",
+        )
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query("UPDATE issues SET assignee = NULL, updated_at = ?1 WHERE id = ?2")
+            .bind(&now)
+            .bind(id)
+            .execute(pool)
+            .await?
+    };
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("issue '{}' not found", id)));
+    }
+
+    get_issue_detail(pool, id).await
+}
+
+// ---------------------------------------------------------------------------
+// Relations, Logs, Commits
+// ---------------------------------------------------------------------------
+
+pub async fn add_relation(
+    pool: &SqlitePool,
+    from_id: &str,
+    req: RelationRequest,
+) -> Result<IssueDetail, AppError> {
+    if from_id == req.target_id {
+        return Err(AppError::BadRequest(
+            "an issue cannot relate to itself".to_string(),
+        ));
+    }
+
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, from_id).await?;
+    ensure_issue_exists_tx(&mut tx, &req.target_id).await?;
+
+    if matches!(
+        req.relation_type,
+        RelationType::Parent | RelationType::BlockedBy
+    ) {
+        let creates_cycle: Option<i64> = sqlx::query_scalar(
+            "WITH RECURSIVE reach(id) AS (
+                 SELECT to_issue_id FROM issue_relations
+                 WHERE from_issue_id = ?1 AND relation_type = ?2
+                 UNION
+                 SELECT r.to_issue_id FROM issue_relations r
+                 JOIN reach ON r.from_issue_id = reach.id
+                 WHERE r.relation_type = ?2
+             )
+             SELECT 1 FROM reach WHERE id = ?3 LIMIT 1",
+        )
+        .bind(&req.target_id)
+        .bind(req.relation_type.as_str())
+        .bind(from_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if creates_cycle.is_some() {
+            return Err(AppError::Conflict(format!(
+                "adding '{}' relation from '{}' to '{}' would create a cycle",
+                req.relation_type, from_id, req.target_id
+            )));
+        }
+    }
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT OR IGNORE INTO issue_relations (from_issue_id, to_issue_id, relation_type, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(from_id)
+    .bind(&req.target_id)
+    .bind(req.relation_type.as_str())
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    get_issue_detail(pool, from_id).await
+}
+
+pub async fn remove_relation(
+    pool: &SqlitePool,
+    from_id: &str,
+    req: RelationRequest,
+) -> Result<IssueDetail, AppError> {
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, from_id).await?;
+
+    sqlx::query(
+        "DELETE FROM issue_relations
+         WHERE from_issue_id = ?1 AND to_issue_id = ?2 AND relation_type = ?3",
+    )
+    .bind(from_id)
+    .bind(&req.target_id)
+    .bind(req.relation_type.as_str())
+    .execute(&mut *tx)
+    .await?;
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    get_issue_detail(pool, from_id).await
+}
+
+pub async fn add_log(
+    pool: &SqlitePool,
+    issue_id: &str,
+    req: AddLogRequest,
+) -> Result<SessionLog, AppError> {
+    let message = req.message.trim();
+    if message.is_empty() {
+        return Err(AppError::BadRequest(
+            "log message cannot be empty".to_string(),
+        ));
+    }
+    let author = req.author.trim();
+    let author = if author.is_empty() { "unknown" } else { author };
+
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, issue_id).await?;
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let res = sqlx::query(
+        "INSERT INTO issue_logs (issue_id, author, message, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(issue_id)
+    .bind(author)
+    .bind(message)
+    .bind(&now_str)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(SessionLog {
+        id: res.last_insert_rowid(),
+        issue_id: issue_id.to_string(),
+        author: author.to_string(),
+        message: message.to_string(),
+        created_at: now,
+    })
+}
+
+pub async fn add_commit(
+    pool: &SqlitePool,
+    issue_id: &str,
+    req: AddCommitRequest,
+) -> Result<CommitRef, AppError> {
+    let sha = req.sha.trim();
+    if sha.is_empty() {
+        return Err(AppError::BadRequest("commit sha cannot be empty".to_string()));
+    }
+
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, issue_id).await?;
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let res = sqlx::query(
+        "INSERT INTO issue_commits (issue_id, branch, sha, message, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(issue_id)
+    .bind(&req.branch)
+    .bind(sha)
+    .bind(&req.message)
+    .bind(&now_str)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(CommitRef {
+        id: res.last_insert_rowid(),
+        issue_id: issue_id.to_string(),
+        branch: req.branch,
+        sha: sha.to_string(),
+        message: req.message,
+        created_at: now,
+    })
+}
+
+pub async fn add_session(
+    pool: &SqlitePool,
+    issue_id: &str,
+    req: AddSessionRequest,
+) -> Result<IssueSession, AppError> {
+    let session_id = req.session_id.trim();
+    if session_id.is_empty() {
+        return Err(AppError::BadRequest(
+            "session_id cannot be empty".to_string(),
+        ));
+    }
+    let machine_name = req.machine_name.trim();
+    if machine_name.is_empty() {
+        return Err(AppError::BadRequest(
+            "machine_name cannot be empty".to_string(),
+        ));
+    }
+    let author = req.author.trim();
+    let author = if author.is_empty() { "unknown" } else { author };
+    let summary = clean_opt_str(req.summary);
+
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, issue_id).await?;
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let res = sqlx::query(
+        "INSERT INTO issue_sessions (issue_id, session_id, machine_name, author, summary, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(issue_id)
+    .bind(session_id)
+    .bind(machine_name)
+    .bind(author)
+    .bind(&summary)
+    .bind(&now_str)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(IssueSession {
+        id: res.last_insert_rowid(),
+        issue_id: issue_id.to_string(),
+        session_id: session_id.to_string(),
+        machine_name: machine_name.to_string(),
+        author: author.to_string(),
+        summary,
+        created_at: now,
+    })
+}
+
+pub async fn set_metadata(
+    pool: &SqlitePool,
+    issue_id: &str,
+    entries: BTreeMap<String, String>,
+) -> Result<IssueDetail, AppError> {
+    if entries.is_empty() {
+        return Err(AppError::BadRequest(
+            "metadata entries cannot be empty".to_string(),
+        ));
+    }
+    validate_metadata_entries(&entries)?;
+
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, issue_id).await?;
+
+    for (k, v) in &entries {
+        sqlx::query(
+            "INSERT INTO issue_metadata (issue_id, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(issue_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(issue_id)
+        .bind(k)
+        .bind(v)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let now_str = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    get_issue_detail(pool, issue_id).await
+}
+
+pub async fn delete_metadata(
+    pool: &SqlitePool,
+    issue_id: &str,
+    key: &str,
+) -> Result<IssueDetail, AppError> {
+    let key = key.trim();
+    validate_meta_key(key).map_err(AppError::BadRequest)?;
+
+    let mut tx = pool.begin().await?;
+    ensure_issue_exists_tx(&mut tx, issue_id).await?;
+
+    sqlx::query("DELETE FROM issue_metadata WHERE issue_id = ?1 AND key = ?2")
+        .bind(issue_id)
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+
+    let now_str = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    get_issue_detail(pool, issue_id).await
+}

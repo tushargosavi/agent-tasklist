@@ -1,0 +1,20 @@
+services:
+  tl-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tl-server:latest
+    container_name: tl-server
+    restart: unless-stopped
+    ports:
+      - "${TL_PORT:-7392}:7392"
+    environment:
+      TL_BIND: "0.0.0.0:7392"
+      TL_DB: "/data/tasklist.db"
+      TL_API_TOKEN: "${TL_API_TOKEN:?Set TL_API_TOKEN in environment or .env}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - tl-data:/data
+
+volumes:
+  tl-data:

@@ -1,0 +1,40 @@
+pub mod auth;
+pub mod db;
+pub mod error;
+pub mod routes;
+
+use axum::routing::get;
+use axum::{middleware, Json, Router};
+use sqlx::SqlitePool;
+use std::sync::Arc;
+use tl_core::HealthResponse;
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: SqlitePool,
+    pub api_token: Arc<String>,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let api_routes = routes::api_router()
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_bearer_token,
+        ));
+
+    Router::new()
+        .route("/health", get(health))
+        .nest("/api/v1", api_routes)
+        .with_state(state)
+        .layer(TraceLayer::new_for_http())
+        .layer(CorsLayer::permissive())
+}
+
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    })
+}
