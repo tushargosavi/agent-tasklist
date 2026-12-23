@@ -122,6 +122,19 @@
     <div id="empty-state" class="empty-state hidden"></div>
   </main>
 
+  <dialog id="issue-drawer" class="drawer" aria-labelledby="drawer-title">
+    <div class="drawer-shell">
+      <header class="drawer-header">
+        <div class="drawer-heading">
+          <div class="drawer-badges" id="drawer-badges"></div>
+          <h2 id="drawer-title">Issue</h2>
+        </div>
+        <button type="button" id="drawer-close" class="btn-icon" aria-label="Close detail">✕</button>
+      </header>
+      <div id="drawer-content" class="drawer-content"></div>
+    </div>
+  </dialog>
+
   <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
     <form id="auth-form" method="dialog" class="modal-body">
       <header class="modal-header">

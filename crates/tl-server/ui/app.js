@@ -66,6 +66,12 @@
   const activeFiltersEl = document.getElementById("active-filters");
   let filterDebounceTimer = null;
 
+  const issueDrawer = document.getElementById("issue-drawer");
+  const drawerBadges = document.getElementById("drawer-badges");
+  const drawerTitle = document.getElementById("drawer-title");
+  const drawerContent = document.getElementById("drawer-content");
+  const drawerClose = document.getElementById("drawer-close");
+
   function el(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -394,7 +400,11 @@
         const metaEntries = Object.entries(issue.metadata || {});
         return el(
           "article",
-          { class: "issue-card", "data-issue-id": issue.id },
+          {
+            class: "issue-card",
+            "data-issue-id": issue.id,
+            onClick: () => openIssueDetail(issue.id),
+          },
           el(
             "div",
             { class: "card-top" },
@@ -477,7 +487,10 @@
       tableBody.append(
         el(
           "tr",
-          { "data-issue-id": issue.id },
+          {
+            "data-issue-id": issue.id,
+            onClick: () => openIssueDetail(issue.id),
+          },
           el("td", {}, el("span", { class: "issue-id" }, issue.id)),
           el("td", {}, el("span", { class: `badge p-${issue.priority}` }, `P${issue.priority}`)),
           el("td", {}, el("span", { class: `badge state-${issue.state}` }, issue.state)),
@@ -608,8 +621,236 @@
     loadIssues();
   });
 
+  async function openIssueDetail(issueId) {
+    drawerBadges.innerHTML = "";
+    drawerTitle.textContent = issueId;
+    drawerContent.innerHTML = "";
+    drawerContent.append(el("p", { class: "muted" }, "Loading issue details…"));
+    if (!issueDrawer.open) {
+      issueDrawer.showModal();
+    }
+
+    try {
+      const detail = await apiFetch(`/issues/${encodeURIComponent(issueId)}`);
+      renderIssueDetail(detail);
+    } catch (err) {
+      drawerContent.innerHTML = "";
+      drawerContent.append(el("p", { class: "error-text" }, `Failed to load issue: ${err.message}`));
+    }
+  }
+
+  function renderIssueDetail(detail) {
+    const issue = detail.issue || detail;
+    drawerBadges.innerHTML = "";
+    drawerBadges.append(
+      el("span", { class: "issue-id" }, issue.id),
+      el("span", { class: `badge p-${issue.priority}` }, `P${issue.priority}`),
+      el("span", { class: `badge state-${issue.state}` }, issue.state),
+      el("span", { class: "badge" }, issue.issue_type)
+    );
+    drawerTitle.textContent = issue.title;
+    drawerContent.innerHTML = "";
+
+    // Overview grid
+    const prNode = renderPrElement(issue) || el("span", { class: "muted" }, "-");
+    const tagsNode =
+      issue.tags && issue.tags.length > 0
+        ? el(
+            "div",
+            { class: "card-meta" },
+            ...issue.tags.map((t) => el("span", { class: "tag-pill" }, t))
+          )
+        : el("span", { class: "muted" }, "-");
+
+    drawerContent.append(
+      el(
+        "div",
+        { class: "detail-grid" },
+        el("div", { class: "detail-kv" }, el("span", { class: "k" }, "Project"), el("span", {}, issue.project_id)),
+        el("div", { class: "detail-kv" }, el("span", { class: "k" }, "Assignee"), el("span", {}, issue.assignee || "Unassigned")),
+        el("div", { class: "detail-kv" }, el("span", { class: "k" }, "PR"), prNode),
+        el("div", { class: "detail-kv" }, el("span", { class: "k" }, "Tags"), tagsNode),
+        el("div", { class: "detail-kv" }, el("span", { class: "k" }, "Created"), el("span", {}, formatDate(issue.created_at))),
+        el("div", { class: "detail-kv" }, el("span", { class: "k" }, "Updated"), el("span", {}, formatDate(issue.updated_at))),
+        issue.closed_at
+          ? el("div", { class: "detail-kv" }, el("span", { class: "k" }, "Closed"), el("span", {}, formatDate(issue.closed_at)))
+          : null
+      )
+    );
+
+    // Description
+    if (issue.description && issue.description.trim()) {
+      drawerContent.append(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("h3", {}, "Description"),
+          el("p", { class: "detail-desc" }, issue.description)
+        )
+      );
+    }
+
+    // Metadata
+    const metaEntries = Object.entries(issue.metadata || {});
+    if (metaEntries.length > 0) {
+      drawerContent.append(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("h3", {}, `Metadata (${metaEntries.length})`),
+          el(
+            "table",
+            { class: "meta-table" },
+            el(
+              "tbody",
+              {},
+              ...metaEntries.map(([k, v]) => el("tr", {}, el("td", {}, k), el("td", {}, v)))
+            )
+          )
+        )
+      );
+    }
+
+    // Relations
+    const relations = detail.relations || [];
+    if (relations.length > 0) {
+      drawerContent.append(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("h3", {}, `Relations (${relations.length})`),
+          el(
+            "div",
+            { class: "rel-list" },
+            ...relations.map((r) => {
+              const isOutgoing = r.from_issue_id === issue.id;
+              const otherId = isOutgoing ? r.to_issue_id : r.from_issue_id;
+              return el(
+                "div",
+                { class: "rel-item" },
+                isOutgoing
+                  ? [
+                      el("span", { class: "muted" }, r.from_issue_id),
+                      el("span", { class: "badge" }, r.relation_type),
+                      el("button", { type: "button", class: "link-btn", onClick: () => openIssueDetail(otherId) }, otherId),
+                    ]
+                  : [
+                      el("button", { type: "button", class: "link-btn", onClick: () => openIssueDetail(otherId) }, otherId),
+                      el("span", { class: "badge" }, r.relation_type),
+                      el("span", { class: "muted" }, r.to_issue_id),
+                    ]
+              );
+            })
+          )
+        )
+      );
+    }
+
+    // Commits
+    const commits = detail.commits || [];
+    if (commits.length > 0) {
+      drawerContent.append(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("h3", {}, `Commits (${commits.length})`),
+          el(
+            "div",
+            { class: "timeline-list" },
+            ...commits.map((c) =>
+              el(
+                "div",
+                { class: "timeline-item" },
+                el(
+                  "div",
+                  { class: "timeline-meta" },
+                  el("code", { title: c.sha }, c.sha.slice(0, 10)),
+                  c.branch ? el("span", { class: "badge" }, c.branch) : null,
+                  el("span", {}, formatDate(c.created_at))
+                ),
+                c.message ? el("div", {}, c.message) : null
+              )
+            )
+          )
+        )
+      );
+    }
+
+    // Agent Sessions
+    const sessions = detail.sessions || [];
+    if (sessions.length > 0) {
+      drawerContent.append(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("h3", {}, `Agent Sessions (${sessions.length})`),
+          el(
+            "div",
+            { class: "timeline-list" },
+            ...sessions.map((s) =>
+              el(
+                "div",
+                { class: "timeline-item" },
+                el(
+                  "div",
+                  { class: "timeline-meta" },
+                  el("span", { class: "badge" }, s.machine_name),
+                  el("code", {}, s.session_id),
+                  el("span", {}, `by ${s.author}`),
+                  el("span", {}, formatDate(s.created_at))
+                ),
+                s.summary
+                  ? el(
+                      "details",
+                      { class: "session-summary", open: true },
+                      el("summary", {}, "Session summary"),
+                      el("pre", {}, s.summary)
+                    )
+                  : null
+              )
+            )
+          )
+        )
+      );
+    }
+
+    // Logs
+    const logs = detail.logs || [];
+    if (logs.length > 0) {
+      drawerContent.append(
+        el(
+          "section",
+          { class: "drawer-section" },
+          el("h3", {}, `Logs (${logs.length})`),
+          el(
+            "div",
+            { class: "timeline-list" },
+            ...logs.map((l) =>
+              el(
+                "div",
+                { class: "timeline-item" },
+                el(
+                  "div",
+                  { class: "timeline-meta" },
+                  el("strong", {}, l.author),
+                  el("span", {}, formatDate(l.created_at))
+                ),
+                el("div", {}, l.message)
+              )
+            )
+          )
+        )
+      );
+    }
+  }
+
+  drawerClose.addEventListener("click", () => issueDrawer.close());
+  issueDrawer.addEventListener("click", (e) => {
+    if (e.target === issueDrawer) issueDrawer.close();
+  });
+
   // Expose state/hooks for subsequent UI extensions
-  window.TL_UI = { state, apiFetch, loadProjects, loadIssues, render, el };
+  window.TL_UI = { state, apiFetch, loadProjects, loadIssues, render, openIssueDetail, el };
 
   // Boot
   (async function init() {
