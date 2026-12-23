@@ -2,6 +2,7 @@
   const STORAGE_TOKEN = "tl_api_token";
   const STORAGE_PROJECT = "tl_project";
   const STORAGE_VIEW = "tl_view";
+  const STORAGE_AUTHOR = "tl_author";
 
   const STATES = ["open", "processing", "review", "done", "closed"];
   const STATE_ORDER = Object.fromEntries(STATES.map((s, i) => [s, i]));
@@ -36,6 +37,12 @@
   const btnViewTable = document.getElementById("btn-view-table");
   const btnRefresh = document.getElementById("btn-refresh");
   const btnAuth = document.getElementById("btn-auth");
+  const btnNewIssue = document.getElementById("btn-new-issue");
+  const createDialog = document.getElementById("create-dialog");
+  const createForm = document.getElementById("create-form");
+  const createClose = document.getElementById("create-close");
+  const createCancel = document.getElementById("create-cancel");
+  const createError = document.getElementById("create-error");
   const bannerEl = document.getElementById("banner");
   const issueCountEl = document.getElementById("issue-count");
   const boardView = document.getElementById("board-view");
@@ -115,13 +122,24 @@
     authInput.focus();
   }
 
-  async function apiFetch(path) {
+  async function apiFetch(path, options = {}) {
     if (!state.token) {
       openAuthModal("Please enter your API token to continue.");
       throw new Error("Missing API token");
     }
+    const headers = {
+      Authorization: `Bearer ${state.token}`,
+      ...(options.headers || {}),
+    };
+    let body = options.body;
+    if (body !== undefined && typeof body !== "string") {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(body);
+    }
     const resp = await fetch(`/api/v1${path}`, {
-      headers: { Authorization: `Bearer ${state.token}` },
+      method: options.method || "GET",
+      headers,
+      body,
     });
     if (resp.status === 401) {
       openAuthModal("Invalid or expired API token (401 Unauthorized).");
@@ -131,7 +149,32 @@
       const text = await resp.text();
       throw new Error(`HTTP ${resp.status}: ${text}`);
     }
+    if (resp.status === 204) return null;
     return resp.json();
+  }
+
+  function parseKvString(raw) {
+    const out = {};
+    for (const part of (raw || "").split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const idx = trimmed.indexOf("=");
+      if (idx <= 0) {
+        throw new Error(`Invalid metadata '${trimmed}': expected key=value`);
+      }
+      out[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
+    }
+    return out;
+  }
+
+  function getAuthor() {
+    let author = localStorage.getItem(STORAGE_AUTHOR) || "";
+    if (!author) {
+      author = window.prompt("Enter your author / agent name:", "web-user") || "";
+      author = author.trim();
+      if (author) localStorage.setItem(STORAGE_AUTHOR, author);
+    }
+    return author;
   }
 
   async function checkHealth() {
@@ -403,7 +446,15 @@
           {
             class: "issue-card",
             "data-issue-id": issue.id,
+            draggable: "true",
             onClick: () => openIssueDetail(issue.id),
+            onDragstart: (e) => {
+              e.dataTransfer.setData("text/plain", issue.id);
+              e.currentTarget.classList.add("dragging");
+            },
+            onDragend: (e) => {
+              e.currentTarget.classList.remove("dragging");
+            },
           },
           el(
             "div",
@@ -457,7 +508,34 @@
       boardView.append(
         el(
           "div",
-          { class: "kanban-col", "data-state": st },
+          {
+            class: "kanban-col",
+            "data-state": st,
+            onDragover: (e) => {
+              e.preventDefault();
+              e.currentTarget.classList.add("drag-over");
+            },
+            onDragleave: (e) => {
+              e.currentTarget.classList.remove("drag-over");
+            },
+            onDrop: async (e) => {
+              e.preventDefault();
+              e.currentTarget.classList.remove("drag-over");
+              const issueId = e.dataTransfer.getData("text/plain");
+              if (!issueId) return;
+              const existing = state.issues.find((i) => i.id === issueId);
+              if (existing && existing.state === st) return;
+              try {
+                await apiFetch(`/issues/${encodeURIComponent(issueId)}`, {
+                  method: "PATCH",
+                  body: { state: st },
+                });
+                await loadIssues();
+              } catch (err) {
+                showBanner(`Failed to move ${issueId}: ${err.message}`);
+              }
+            },
+          },
           el(
             "div",
             { class: "kanban-col-header" },
@@ -651,6 +729,169 @@
     drawerTitle.textContent = issue.title;
     drawerContent.innerHTML = "";
 
+    // Quick Action Bar
+    const stateSelect = el(
+      "select",
+      {
+        class: "filter-input",
+        "aria-label": "Change issue state",
+        onChange: async (e) => {
+          try {
+            const updated = await apiFetch(`/issues/${encodeURIComponent(issue.id)}`, {
+              method: "PATCH",
+              body: { state: e.target.value },
+            });
+            renderIssueDetail(updated);
+            await loadIssues();
+          } catch (err) {
+            showBanner(`Failed to update state: ${err.message}`);
+          }
+        },
+      },
+      ...STATES.map((s) => el("option", { value: s, selected: s === issue.state ? "selected" : null }, s))
+    );
+
+    const prioSelect = el(
+      "select",
+      {
+        class: "filter-input",
+        "aria-label": "Change issue priority",
+        onChange: async (e) => {
+          try {
+            const updated = await apiFetch(`/issues/${encodeURIComponent(issue.id)}`, {
+              method: "PATCH",
+              body: { priority: Number(e.target.value) },
+            });
+            renderIssueDetail(updated);
+            await loadIssues();
+          } catch (err) {
+            showBanner(`Failed to update priority: ${err.message}`);
+          }
+        },
+      },
+      ...[0, 1, 2, 3, 4, 5].map((p) =>
+        el("option", { value: p, selected: p === issue.priority ? "selected" : null }, `P${p}`)
+      )
+    );
+
+    const claimBtn = issue.assignee
+      ? el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-ghost",
+            onClick: async () => {
+              try {
+                const updated = await apiFetch(`/issues/${encodeURIComponent(issue.id)}/unclaim`, {
+                  method: "POST",
+                  body: { reopen: true },
+                });
+                renderIssueDetail(updated);
+                await loadIssues();
+              } catch (err) {
+                showBanner(`Failed to unclaim: ${err.message}`);
+              }
+            },
+          },
+          "Unclaim"
+        )
+      : el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-primary",
+            onClick: async () => {
+              const author = getAuthor();
+              if (!author) return;
+              try {
+                const updated = await apiFetch(`/issues/${encodeURIComponent(issue.id)}/claim`, {
+                  method: "POST",
+                  body: { assignee: author },
+                });
+                renderIssueDetail(updated);
+                await loadIssues();
+              } catch (err) {
+                showBanner(`Failed to claim: ${err.message}`);
+              }
+            },
+          },
+          "Claim"
+        );
+
+    const editPanel = el("form", { class: "edit-panel hidden" });
+    const editTitle = el("input", { type: "text", value: issue.title, required: "true" });
+    const editType = el("input", { type: "text", list: "issue-type-options", value: issue.issue_type });
+    const editAssignee = el("input", { type: "text", value: issue.assignee || "", placeholder: "unassigned" });
+    const editPrId = el("input", { type: "text", value: issue.pr_id || "", placeholder: "#42" });
+    const editPrUrl = el("input", { type: "url", value: issue.pr_url || "", placeholder: "https://..." });
+    const editTags = el("input", { type: "text", value: (issue.tags || []).join(", "), placeholder: "tag1, tag2" });
+    const editDesc = el("textarea", { rows: "3" }, issue.description || "");
+    const editErr = el("p", { class: "error-text hidden" });
+
+    editPanel.append(
+      el("label", { class: "field" }, el("span", {}, "Title"), editTitle),
+      el(
+        "div",
+        { class: "form-grid" },
+        el("label", { class: "field" }, el("span", {}, "Type"), editType),
+        el("label", { class: "field" }, el("span", {}, "Assignee"), editAssignee),
+        el("label", { class: "field" }, el("span", {}, "PR ID"), editPrId),
+        el("label", { class: "field" }, el("span", {}, "PR URL"), editPrUrl)
+      ),
+      el("label", { class: "field" }, el("span", {}, "Tags (comma-separated)"), editTags),
+      el("label", { class: "field" }, el("span", {}, "Description"), editDesc),
+      editErr,
+      el(
+        "div",
+        { class: "modal-actions" },
+        el("button", { type: "button", class: "btn btn-ghost", onClick: () => editPanel.classList.add("hidden") }, "Cancel"),
+        el("button", { type: "submit", class: "btn btn-primary" }, "Save Changes")
+      )
+    );
+
+    editPanel.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      editErr.classList.add("hidden");
+      try {
+        const tags = editTags.value
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const updated = await apiFetch(`/issues/${encodeURIComponent(issue.id)}`, {
+          method: "PATCH",
+          body: {
+            title: editTitle.value.trim(),
+            description: editDesc.value.trim() ? editDesc.value : null,
+            issue_type: editType.value.trim() || undefined,
+            assignee: editAssignee.value.trim() ? editAssignee.value.trim() : null,
+            pr_id: editPrId.value.trim() ? editPrId.value.trim() : null,
+            pr_url: editPrUrl.value.trim() ? editPrUrl.value.trim() : null,
+            tags,
+          },
+        });
+        renderIssueDetail(updated);
+        await loadIssues();
+      } catch (err) {
+        editErr.textContent = err.message;
+        editErr.classList.remove("hidden");
+      }
+    });
+
+    const editToggleBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-ghost",
+        onClick: () => editPanel.classList.toggle("hidden"),
+      },
+      "Edit"
+    );
+
+    drawerContent.append(
+      el("div", { class: "drawer-actions" }, stateSelect, prioSelect, claimBtn, editToggleBtn),
+      editPanel
+    );
+
     // Overview grid
     const prNode = renderPrElement(issue) || el("span", { class: "muted" }, "-");
     const tagsNode =
@@ -692,24 +933,86 @@
 
     // Metadata
     const metaEntries = Object.entries(issue.metadata || {});
-    if (metaEntries.length > 0) {
-      drawerContent.append(
-        el(
-          "section",
-          { class: "drawer-section" },
-          el("h3", {}, `Metadata (${metaEntries.length})`),
-          el(
-            "table",
-            { class: "meta-table" },
-            el(
-              "tbody",
-              {},
-              ...metaEntries.map(([k, v]) => el("tr", {}, el("td", {}, k), el("td", {}, v)))
+    const metaKeyInput = el("input", { type: "text", placeholder: "key", required: "true" });
+    const metaValInput = el("input", { type: "text", placeholder: "value", required: "true" });
+    const metaForm = el(
+      "form",
+      {
+        class: "inline-form",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const k = metaKeyInput.value.trim();
+          const v = metaValInput.value.trim();
+          if (!k) return;
+          try {
+            const updated = await apiFetch(`/issues/${encodeURIComponent(issue.id)}/meta`, {
+              method: "PUT",
+              body: { entries: { [k]: v } },
+            });
+            renderIssueDetail(updated);
+            await loadIssues();
+          } catch (err) {
+            showBanner(`Failed to set metadata: ${err.message}`);
+          }
+        },
+      },
+      metaKeyInput,
+      metaValInput,
+      el("button", { type: "submit", class: "btn btn-ghost" }, "Set")
+    );
+
+    drawerContent.append(
+      el(
+        "section",
+        { class: "drawer-section" },
+        el("h3", {}, `Metadata (${metaEntries.length})`),
+        metaEntries.length > 0
+          ? el(
+              "table",
+              { class: "meta-table" },
+              el(
+                "tbody",
+                {},
+                ...metaEntries.map(([k, v]) =>
+                  el(
+                    "tr",
+                    {},
+                    el("td", {}, k),
+                    el("td", {}, v),
+                    el(
+                      "td",
+                      { style: "width: 32px; text-align: right;" },
+                      el(
+                        "button",
+                        {
+                          type: "button",
+                          class: "meta-del-btn",
+                          title: `Remove ${k}`,
+                          "aria-label": `Remove metadata ${k}`,
+                          onClick: async () => {
+                            try {
+                              const updated = await apiFetch(
+                                `/issues/${encodeURIComponent(issue.id)}/meta/${encodeURIComponent(k)}`,
+                                { method: "DELETE" }
+                              );
+                              renderIssueDetail(updated);
+                              await loadIssues();
+                            } catch (err) {
+                              showBanner(`Failed to delete metadata: ${err.message}`);
+                            }
+                          },
+                        },
+                        "×"
+                      )
+                    )
+                  )
+                )
+              )
             )
-          )
-        )
-      );
-    }
+          : el("p", { class: "muted" }, "No metadata yet."),
+        metaForm
+      )
+    );
 
     // Relations
     const relations = detail.relations || [];
@@ -816,33 +1119,112 @@
 
     // Logs
     const logs = detail.logs || [];
-    if (logs.length > 0) {
-      drawerContent.append(
-        el(
-          "section",
-          { class: "drawer-section" },
-          el("h3", {}, `Logs (${logs.length})`),
-          el(
-            "div",
-            { class: "timeline-list" },
-            ...logs.map((l) =>
-              el(
-                "div",
-                { class: "timeline-item" },
+    const logInput = el("input", { type: "text", placeholder: "Add a progress log note…", required: "true" });
+    const logForm = el(
+      "form",
+      {
+        class: "inline-form",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          const msg = logInput.value.trim();
+          if (!msg) return;
+          const author = getAuthor() || "web-user";
+          try {
+            await apiFetch(`/issues/${encodeURIComponent(issue.id)}/logs`, {
+              method: "POST",
+              body: { author, message: msg },
+            });
+            await openIssueDetail(issue.id);
+          } catch (err) {
+            showBanner(`Failed to add log: ${err.message}`);
+          }
+        },
+      },
+      logInput,
+      el("button", { type: "submit", class: "btn btn-ghost" }, "Add Log")
+    );
+
+    drawerContent.append(
+      el(
+        "section",
+        { class: "drawer-section" },
+        el("h3", {}, `Logs (${logs.length})`),
+        logs.length > 0
+          ? el(
+              "div",
+              { class: "timeline-list" },
+              ...logs.map((l) =>
                 el(
                   "div",
-                  { class: "timeline-meta" },
-                  el("strong", {}, l.author),
-                  el("span", {}, formatDate(l.created_at))
-                ),
-                el("div", {}, l.message)
+                  { class: "timeline-item" },
+                  el(
+                    "div",
+                    { class: "timeline-meta" },
+                    el("strong", {}, l.author),
+                    el("span", {}, formatDate(l.created_at))
+                  ),
+                  el("div", {}, l.message)
+                )
               )
             )
-          )
-        )
-      );
-    }
+          : null,
+        logForm
+      )
+    );
   }
+
+  btnNewIssue.addEventListener("click", () => {
+    if (!state.projectId) {
+      showBanner("Select or create a project before creating an issue.");
+      return;
+    }
+    createForm.reset();
+    createError.classList.add("hidden");
+    createDialog.showModal();
+    document.getElementById("create-title").focus();
+  });
+
+  createClose.addEventListener("click", () => createDialog.close());
+  createCancel.addEventListener("click", () => createDialog.close());
+  createDialog.addEventListener("click", (e) => {
+    if (e.target === createDialog) createDialog.close();
+  });
+
+  createForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    createError.classList.add("hidden");
+    try {
+      const metadata = parseKvString(document.getElementById("create-meta").value);
+      const tags = document
+        .getElementById("create-tags")
+        .value.split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const payload = {
+        title: document.getElementById("create-title").value.trim(),
+        issue_type: document.getElementById("create-type").value.trim() || undefined,
+        priority: Number(document.getElementById("create-priority").value),
+        state: document.getElementById("create-state").value,
+        assignee: document.getElementById("create-assignee").value.trim() || null,
+        pr_id: document.getElementById("create-pr-id").value.trim() || null,
+        pr_url: document.getElementById("create-pr-url").value.trim() || null,
+        tags,
+        metadata,
+        description: document.getElementById("create-desc").value.trim() || null,
+      };
+      const created = await apiFetch(
+        `/projects/${encodeURIComponent(state.projectId)}/issues`,
+        { method: "POST", body: payload }
+      );
+      createDialog.close();
+      await loadIssues();
+      renderIssueDetail(created);
+      if (!issueDrawer.open) issueDrawer.showModal();
+    } catch (err) {
+      createError.textContent = err.message;
+      createError.classList.remove("hidden");
+    }
+  });
 
   drawerClose.addEventListener("click", () => issueDrawer.close());
   issueDrawer.addEventListener("click", (e) => {

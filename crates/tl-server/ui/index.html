@@ -22,6 +22,9 @@
     </div>
 
     <div class="topbar-right">
+      <button type="button" id="btn-new-issue" class="btn btn-primary" title="Create new issue">
+        + New Issue
+      </button>
       <div class="view-toggle" role="group" aria-label="View mode">
         <button type="button" id="btn-view-board" class="btn btn-toggle" data-view="board" aria-pressed="true">
           Board
@@ -133,6 +136,77 @@
       </header>
       <div id="drawer-content" class="drawer-content"></div>
     </div>
+  </dialog>
+
+  <dialog id="create-dialog" class="modal modal-wide" aria-labelledby="create-dialog-title">
+    <form id="create-form" method="dialog" class="modal-body">
+      <header class="modal-header">
+        <h2 id="create-dialog-title">New Issue</h2>
+        <button type="button" id="create-close" class="btn-icon" aria-label="Close">✕</button>
+      </header>
+      <label class="field">
+        <span>Title *</span>
+        <input type="text" id="create-title" required placeholder="Short, imperative issue title" />
+      </label>
+      <div class="form-grid">
+        <label class="field">
+          <span>Type</span>
+          <input type="text" id="create-type" list="issue-type-options" value="task" />
+        </label>
+        <label class="field">
+          <span>Priority</span>
+          <select id="create-priority">
+            <option value="0">P0 (Critical)</option>
+            <option value="1">P1 (High)</option>
+            <option value="2" selected>P2 (Normal)</option>
+            <option value="3">P3 (Low)</option>
+            <option value="4">P4</option>
+            <option value="5">P5 (Backlog)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>State</span>
+          <select id="create-state">
+            <option value="open" selected>open</option>
+            <option value="processing">processing</option>
+            <option value="review">review</option>
+            <option value="done">done</option>
+            <option value="closed">closed</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Assignee</span>
+          <input type="text" id="create-assignee" placeholder="optional" />
+        </label>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>PR ID</span>
+          <input type="text" id="create-pr-id" placeholder="e.g. #42" />
+        </label>
+        <label class="field">
+          <span>PR URL</span>
+          <input type="url" id="create-pr-url" placeholder="https://github.com/..." />
+        </label>
+      </div>
+      <label class="field">
+        <span>Tags (comma-separated)</span>
+        <input type="text" id="create-tags" placeholder="ui, backend" />
+      </label>
+      <label class="field">
+        <span>Metadata (comma-separated key=value)</span>
+        <input type="text" id="create-meta" placeholder="area=ui, env=prod" />
+      </label>
+      <label class="field">
+        <span>Description</span>
+        <textarea id="create-desc" rows="3" placeholder="Detailed context or acceptance criteria"></textarea>
+      </label>
+      <p id="create-error" class="error-text hidden" role="alert"></p>
+      <footer class="modal-actions">
+        <button type="button" id="create-cancel" class="btn btn-ghost">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Issue</button>
+      </footer>
+    </form>
   </dialog>
 
   <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
