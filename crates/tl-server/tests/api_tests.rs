@@ -478,3 +478,48 @@ async fn sessions_prs_and_custom_metadata_querying() {
     let after_del: IssueDetail = parse(&body);
     assert!(!after_del.issue.metadata.contains_key("env"));
 }
+
+#[tokio::test]
+async fn embedded_ui_assets_served() {
+    let app = test_app().await;
+
+    // GET / serves embedded index.html without requiring Bearer auth
+    let req = Request::builder().method(Method::GET).uri("/").body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ct.contains("text/html"));
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("/assets/styles.css"));
+    assert!(html.contains("/assets/app.js"));
+
+    // GET /assets/styles.css
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/assets/styles.css")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ct.contains("text/css"));
+
+    // GET /assets/app.js
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/assets/app.js")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ct.contains("application/javascript"));
+
+    // API remains protected while UI and /health are accessible
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/projects", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send_json(&app, Method::GET, "/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+}

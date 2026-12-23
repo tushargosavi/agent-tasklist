@@ -2,6 +2,7 @@ pub mod auth;
 pub mod db;
 pub mod error;
 pub mod routes;
+pub mod ui;
 
 use axum::routing::get;
 use axum::{middleware, Json, Router};
@@ -25,6 +26,7 @@ pub fn build_router(state: AppState) -> Router {
         ));
 
     Router::new()
+        .merge(ui::ui_router())
         .route("/health", get(health))
         .nest("/api/v1", api_routes)
         .with_state(state)
