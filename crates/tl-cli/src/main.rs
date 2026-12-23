@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod git;
 mod output;
+mod prompt;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -25,6 +26,15 @@ async fn run() -> Result<()> {
     let cfg = resolve_config(args.server, args.token, args.project, args.author)?;
 
     // Commands that do not require an API token or server connection
+    if matches!(args.command, Commands::Prompt) {
+        if args.json {
+            print_json(&serde_json::json!({ "prompt": prompt::AGENTS_MD_PROMPT }))?;
+        } else {
+            print!("{}", prompt::AGENTS_MD_PROMPT);
+        }
+        return Ok(());
+    }
+
     if let Commands::Config { action } = args.command {
         match action {
             ConfigAction::Show => {
@@ -594,7 +604,7 @@ async fn run() -> Result<()> {
             }
         },
 
-        Commands::Config { .. } => unreachable!(),
+        Commands::Prompt | Commands::Config { .. } => unreachable!(),
     }
 
     Ok(())

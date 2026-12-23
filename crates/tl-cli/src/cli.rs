@@ -141,6 +141,10 @@ pub enum Commands {
         action: MetaAction,
     },
 
+    /// Print a ready-to-paste AGENTS.md snippet for AI agents using `tl`
+    #[command(aliases = ["agents", "agent-prompt", "onboard"])]
+    Prompt,
+
     /// Configure global defaults (~/.config/tl/config.toml)
     Config {
         #[command(subcommand)]
