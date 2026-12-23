@@ -180,6 +180,25 @@ pub enum Commands {
         action: WebhookAction,
     },
 
+    /// Export project issues (JSON or Markdown)
+    Export {
+        /// Output format: json (default) or markdown (md)
+        #[arg(short = 'f', long, default_value = "json")]
+        format: String,
+        /// Write output to a file instead of stdout
+        #[arg(short = 'o', long)]
+        output: Option<std::path::PathBuf>,
+    },
+
+    /// Import issues into the active project from a JSON or Markdown file
+    Import {
+        /// Path to JSON or Markdown file
+        file: std::path::PathBuf,
+        /// Input format: json or markdown (auto-detected from extension if omitted)
+        #[arg(short = 'f', long)]
+        format: Option<String>,
+    },
+
     /// Print a ready-to-paste AGENTS.md snippet for AI agents using `tl`
     #[command(aliases = ["agents", "agent-prompt", "onboard"])]
     Prompt,

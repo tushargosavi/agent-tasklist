@@ -1,6 +1,7 @@
 mod cli;
 mod client;
 mod config;
+mod export;
 mod git;
 mod output;
 mod prompt;
@@ -721,6 +722,113 @@ async fn run() -> Result<()> {
                 }
             }
         },
+
+        Commands::Export { format, output } => {
+            let project = cfg.require_project()?;
+            let fmt: export::ExportFormat = format
+                .parse()
+                .map_err(anyhow::Error::msg)?;
+            let graph = client.project_graph(project).await?;
+            let mut details = Vec::with_capacity(graph.issues.len());
+            for issue in &graph.issues {
+                details.push(client.get_issue(&issue.id).await?);
+            }
+            let payload = export::ProjectExport {
+                project_id: project.to_string(),
+                exported_at: chrono::Utc::now(),
+                issues: details,
+                relations: graph.relations,
+            };
+            let rendered = match fmt {
+                export::ExportFormat::Json => serde_json::to_string_pretty(&payload)?,
+                export::ExportFormat::Markdown => export::render_markdown(&payload),
+            };
+            if let Some(path) = output {
+                std::fs::write(&path, &rendered)
+                    .with_context(|| format!("failed to write export file {}", path.display()))?;
+                if args.json {
+                    print_json(&serde_json::json!({
+                        "exported": payload.issues.len(),
+                        "path": path
+                    }))?;
+                } else {
+                    println!(
+                        "Exported {} issue(s) to {}",
+                        payload.issues.len(),
+                        path.display()
+                    );
+                }
+            } else {
+                println!("{}", rendered);
+            }
+        }
+
+        Commands::Import { file, format } => {
+            let project = cfg.require_project()?;
+            let explicit_fmt = format
+                .as_deref()
+                .map(|s| s.parse::<export::ExportFormat>().map_err(anyhow::Error::msg))
+                .transpose()?;
+            let fmt = export::detect_format(&file, explicit_fmt);
+            let raw = export::read_import_file(&file)?;
+            let parsed = match fmt {
+                export::ExportFormat::Json => export::parse_json_import(&raw)?,
+                export::ExportFormat::Markdown => export::parse_markdown_import(&raw)?,
+            };
+
+            let mut id_map = std::collections::HashMap::new();
+            let mut imported_issues = 0usize;
+            for spec in parsed.issues {
+                let created = client.create_issue(project, &spec.req).await?;
+                let new_id = created.issue.id.clone();
+                if let Some(old_id) = spec.old_id {
+                    id_map.insert(old_id, new_id.clone());
+                }
+                for log in spec.logs {
+                    let _ = client.add_log(&new_id, &log).await;
+                }
+                for commit in spec.commits {
+                    let _ = client.add_commit(&new_id, &commit).await;
+                }
+                for sess in spec.sessions {
+                    let _ = client.add_session(&new_id, &sess).await;
+                }
+                imported_issues += 1;
+            }
+
+            let mut imported_relations = 0usize;
+            for (from_old, to_old, rtype) in parsed.relations {
+                if let (Some(from_new), Some(to_new)) = (id_map.get(&from_old), id_map.get(&to_old))
+                {
+                    if client
+                        .add_relation(
+                            from_new,
+                            &RelationRequest {
+                                relation_type: rtype,
+                                target_id: to_new.clone(),
+                            },
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        imported_relations += 1;
+                    }
+                }
+            }
+
+            if args.json {
+                print_json(&serde_json::json!({
+                    "imported_issues": imported_issues,
+                    "imported_relations": imported_relations,
+                    "id_map": export::build_id_map_summary(&id_map)
+                }))?;
+            } else {
+                println!(
+                    "Imported {} issue(s) and {} relation(s) into '{}'",
+                    imported_issues, imported_relations, project
+                );
+            }
+        }
 
         Commands::Prompt | Commands::Config { .. } => unreachable!(),
     }
