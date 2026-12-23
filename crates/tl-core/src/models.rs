@@ -342,6 +342,16 @@ pub struct ApiTokenInfo {
     pub revoked_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookInfo {
+    pub id: String,
+    pub url: String,
+    pub events: Vec<String>,
+    pub has_secret: bool,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
 pub fn validate_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() || slug.len() > 64 {
         return Err("identifier must be 1..=64 characters".to_string());

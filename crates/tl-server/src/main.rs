@@ -20,6 +20,10 @@ struct Args {
     /// Static Bearer API token (generated randomly if omitted)
     #[arg(long, env = "TL_API_TOKEN")]
     token: Option<String>,
+
+    /// Optional GitHub webhook HMAC secret for POST /webhooks/github
+    #[arg(long, env = "TL_GITHUB_WEBHOOK_SECRET")]
+    github_secret: Option<String>,
 }
 
 #[tokio::main]
@@ -48,7 +52,9 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to initialize database at {}", args.db))?;
 
-    let state = AppState::new(pool, api_token);
+    let state = AppState::new(pool, api_token).with_github_secret(args.github_secret);
+
+    tl_server::routes::webhooks::spawn_webhook_dispatcher(state.clone());
 
     // Background task to reap expired claim leases every 15s
     let reaper_state = state.clone();

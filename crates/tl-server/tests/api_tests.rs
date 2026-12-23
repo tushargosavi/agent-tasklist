@@ -942,3 +942,121 @@ async fn scoped_api_tokens_read_write_admin_and_revoke() {
     let (status, _) = send_json(&app, Method::GET, "/api/v1/projects", Some(&rw.token), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn webhooks_crud_and_github_pr_sync() {
+    let app = test_app().await;
+
+    // 1. Outbound webhook CRUD
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/webhooks",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "url": "https://example.com/hook",
+            "events": ["issue.created", "issue.updated"],
+            "secret": "s3cr3t"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let hook: WebhookInfo = parse(&body);
+    assert!(hook.has_secret);
+    assert_eq!(hook.events, vec!["issue.created", "issue.updated"]);
+
+    let (status, body) = send_json(&app, Method::GET, "/api/v1/webhooks", Some(TEST_TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let hooks: Vec<WebhookInfo> = parse(&body);
+    assert_eq!(hooks.len(), 1);
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/webhooks/{}", hook.id),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // 2. GitHub PR sync: create project + issue linked to PR #99
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "gh", "prefix": "gh" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/gh/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Implement sync", "pr_id": "#99" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // GitHub PR opened -> transitions to review
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/webhooks/github")
+        .header("content-type", "application/json")
+        .header("x-github-event", "pull_request")
+        .body(Body::from(
+            json!({
+                "action": "opened",
+                "pull_request": {
+                    "number": 99,
+                    "html_url": "https://github.com/org/repo/pull/99",
+                    "merged": false
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (status, body) = send_json(&app, Method::GET, "/api/v1/issues/gh-1", Some(TEST_TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: IssueDetail = parse(&body);
+    assert_eq!(detail.issue.state, IssueState::Review);
+    assert_eq!(
+        detail.issue.pr_url.as_deref(),
+        Some("https://github.com/org/repo/pull/99")
+    );
+    assert_eq!(detail.logs.len(), 1);
+
+    // GitHub PR merged -> transitions to done
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/webhooks/github")
+        .header("content-type", "application/json")
+        .header("x-github-event", "pull_request")
+        .body(Body::from(
+            json!({
+                "action": "closed",
+                "pull_request": {
+                    "number": 99,
+                    "html_url": "https://github.com/org/repo/pull/99",
+                    "merged": true
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (status, body) = send_json(&app, Method::GET, "/api/v1/issues/gh-1", Some(TEST_TOKEN), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: IssueDetail = parse(&body);
+    assert_eq!(detail.issue.state, IssueState::Done);
+    assert!(detail.issue.closed_at.is_some());
+    assert_eq!(detail.logs.len(), 2);
+}

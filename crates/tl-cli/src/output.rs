@@ -209,6 +209,28 @@ pub fn print_tokens(tokens: &[ApiTokenInfo]) {
     println!("{table}");
 }
 
+pub fn print_webhooks(hooks: &[WebhookInfo]) {
+    if hooks.is_empty() {
+        println!("No webhooks registered.");
+        return;
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_BORDERS_ONLY)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec!["ID", "URL", "EVENTS", "SECRET", "ACTIVE"]);
+    for h in hooks {
+        table.add_row(vec![
+            h.id.clone(),
+            h.url.clone(),
+            h.events.join(","),
+            if h.has_secret { "yes" } else { "no" }.to_string(),
+            if h.active { "yes" } else { "no" }.to_string(),
+        ]);
+    }
+    println!("{table}");
+}
+
 fn format_state(state: IssueState) -> String {
     match state {
         IssueState::Open => state.to_string().blue().to_string(),

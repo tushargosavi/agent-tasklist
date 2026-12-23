@@ -174,6 +174,12 @@ pub enum Commands {
         action: TokenAction,
     },
 
+    /// Manage outbound webhooks
+    Webhook {
+        #[command(subcommand)]
+        action: WebhookAction,
+    },
+
     /// Print a ready-to-paste AGENTS.md snippet for AI agents using `tl`
     #[command(aliases = ["agents", "agent-prompt", "onboard"])]
     Prompt,
@@ -507,6 +513,31 @@ pub enum TokenAction {
     #[command(aliases = ["rm", "delete"])]
     Revoke {
         /// Token ID or name
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WebhookAction {
+    /// Register a new outbound webhook URL
+    #[command(alias = "create")]
+    Add {
+        /// Target HTTP/HTTPS URL
+        url: String,
+        /// Event types to subscribe to (repeatable; defaults to '*' for all)
+        #[arg(long = "event")]
+        events: Vec<String>,
+        /// Optional shared secret sent in X-Tasklist-Secret header
+        #[arg(long)]
+        secret: Option<String>,
+    },
+    /// List registered outbound webhooks
+    #[command(alias = "ls")]
+    List,
+    /// Remove an outbound webhook by ID
+    #[command(alias = "delete")]
+    Rm {
+        /// Webhook ID
         id: String,
     },
 }

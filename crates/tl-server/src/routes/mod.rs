@@ -2,6 +2,7 @@ pub mod events;
 pub mod issues;
 pub mod projects;
 pub mod tokens;
+pub mod webhooks;
 
 use crate::AppState;
 use axum::routing::{delete, get, post, put};
@@ -47,4 +48,9 @@ pub fn api_router() -> Router<AppState> {
             post(tokens::create_token).get(tokens::list_tokens),
         )
         .route("/tokens/{id}", delete(tokens::revoke_token))
+        .route(
+            "/webhooks",
+            post(webhooks::create_webhook).get(webhooks::list_webhooks),
+        )
+        .route("/webhooks/{id}", delete(webhooks::delete_webhook))
 }

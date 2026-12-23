@@ -680,6 +680,48 @@ async fn run() -> Result<()> {
             }
         },
 
+        Commands::Webhook { action } => match action {
+            WebhookAction::Add {
+                url,
+                events,
+                secret,
+            } => {
+                let info = client
+                    .create_webhook(&CreateWebhookRequest {
+                        url,
+                        events,
+                        secret,
+                    })
+                    .await?;
+                if args.json {
+                    print_json(&info)?;
+                } else {
+                    println!(
+                        "Registered webhook {} -> {} (events: {})",
+                        info.id,
+                        info.url,
+                        info.events.join(",")
+                    );
+                }
+            }
+            WebhookAction::List => {
+                let hooks = client.list_webhooks().await?;
+                if args.json {
+                    print_json(&hooks)?;
+                } else {
+                    output::print_webhooks(&hooks);
+                }
+            }
+            WebhookAction::Rm { id } => {
+                client.delete_webhook(&id).await?;
+                if args.json {
+                    print_json(&serde_json::json!({ "deleted": id }))?;
+                } else {
+                    println!("Removed webhook '{}'", id);
+                }
+            }
+        },
+
         Commands::Prompt | Commands::Config { .. } => unreachable!(),
     }
 

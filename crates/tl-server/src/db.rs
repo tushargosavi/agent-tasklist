@@ -1603,3 +1603,133 @@ pub async fn authenticate_db_token(
 
     Ok(Some((scope, agent_name)))
 }
+
+// ---------------------------------------------------------------------------
+// Webhooks & GitHub PR Sync
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct WebhookRecord {
+    pub info: WebhookInfo,
+    pub secret: Option<String>,
+}
+
+fn row_to_webhook(row: &sqlx::sqlite::SqliteRow) -> Result<WebhookRecord, AppError> {
+    let events_str: String = row.try_get("events")?;
+    let events: Vec<String> = events_str
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    let secret: Option<String> = row.try_get("secret")?;
+    let active: i64 = row.try_get("active")?;
+    Ok(WebhookRecord {
+        info: WebhookInfo {
+            id: row.try_get("id")?,
+            url: row.try_get("url")?,
+            events,
+            has_secret: secret.as_deref().is_some_and(|s| !s.is_empty()),
+            active: active != 0,
+            created_at: parse_dt(row.try_get("created_at")?)?,
+        },
+        secret,
+    })
+}
+
+pub async fn create_webhook(
+    pool: &SqlitePool,
+    req: CreateWebhookRequest,
+) -> Result<WebhookInfo, AppError> {
+    let url = req.url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(AppError::BadRequest(
+            "webhook url must start with http:// or https://".to_string(),
+        ));
+    }
+    let events: Vec<String> = if req.events.is_empty() {
+        vec!["*".to_string()]
+    } else {
+        req.events
+            .into_iter()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect()
+    };
+    let events_csv = if events.is_empty() {
+        "*".to_string()
+    } else {
+        events.join(",")
+    };
+    let secret = clean_opt_str(req.secret);
+    let id = format!("wh_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+
+    sqlx::query(
+        "INSERT INTO webhooks (id, url, events, secret, active, created_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+    )
+    .bind(&id)
+    .bind(url)
+    .bind(&events_csv)
+    .bind(&secret)
+    .bind(&now_str)
+    .execute(pool)
+    .await?;
+
+    Ok(WebhookInfo {
+        id,
+        url: url.to_string(),
+        events: events_csv.split(',').map(String::from).collect(),
+        has_secret: secret.is_some(),
+        active: true,
+        created_at: now,
+    })
+}
+
+pub async fn list_webhooks(pool: &SqlitePool) -> Result<Vec<WebhookInfo>, AppError> {
+    let rows = sqlx::query("SELECT * FROM webhooks ORDER BY created_at ASC")
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|r| row_to_webhook(r).map(|rec| rec.info))
+        .collect()
+}
+
+pub async fn list_active_webhook_records(pool: &SqlitePool) -> Result<Vec<WebhookRecord>, AppError> {
+    let rows = sqlx::query("SELECT * FROM webhooks WHERE active = 1")
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(row_to_webhook).collect()
+}
+
+pub async fn delete_webhook(pool: &SqlitePool, id: &str) -> Result<(), AppError> {
+    let res = sqlx::query("DELETE FROM webhooks WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("webhook '{}' not found", id)));
+    }
+    Ok(())
+}
+
+pub async fn find_issues_by_pr(
+    pool: &SqlitePool,
+    pr_number: u64,
+    pr_url: Option<&str>,
+) -> Result<Vec<Issue>, AppError> {
+    let num_plain = pr_number.to_string();
+    let num_hash = format!("#{}", pr_number);
+    let rows = sqlx::query(
+        "SELECT * FROM issues
+         WHERE pr_id = ?1 OR pr_id = ?2 OR (?3 IS NOT NULL AND pr_url = ?3)",
+    )
+    .bind(&num_plain)
+    .bind(&num_hash)
+    .bind(pr_url)
+    .fetch_all(pool)
+    .await?;
+    hydrate_issues(pool, rows).await
+}

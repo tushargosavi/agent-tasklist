@@ -19,6 +19,7 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub api_token: Arc<String>,
     pub events: broadcast::Sender<TaskEvent>,
+    pub github_webhook_secret: Option<Arc<String>>,
 }
 
 impl AppState {
@@ -28,7 +29,16 @@ impl AppState {
             pool,
             api_token: Arc::new(api_token.into()),
             events,
+            github_webhook_secret: None,
         }
+    }
+
+    pub fn with_github_secret(mut self, secret: Option<String>) -> Self {
+        self.github_webhook_secret = secret
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(Arc::new);
+        self
     }
 
     pub fn emit(
@@ -58,6 +68,10 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(ui::ui_router())
         .route("/health", get(health))
+        .route(
+            "/webhooks/github",
+            axum::routing::post(routes::webhooks::github_webhook),
+        )
         .nest("/api/v1", api_routes)
         .with_state(state)
         .layer(TraceLayer::new_for_http())

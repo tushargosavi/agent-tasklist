@@ -354,6 +354,37 @@ impl ApiClient {
         Self::check_empty(resp).await
     }
 
+    pub async fn create_webhook(&self, req: &CreateWebhookRequest) -> Result<WebhookInfo> {
+        let resp = self
+            .http
+            .post(self.url("/webhooks"))
+            .json(req)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn list_webhooks(&self) -> Result<Vec<WebhookInfo>> {
+        let resp = self
+            .http
+            .get(self.url("/webhooks"))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn delete_webhook(&self, id: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/webhooks/{}", id)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::check_empty(resp).await
+    }
+
     pub async fn watch_events(
         &self,
         project: Option<&str>,
