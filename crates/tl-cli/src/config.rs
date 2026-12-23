@@ -1,5 +1,7 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const LOCAL_CONFIG_FILE: &str = ".tl.toml";
@@ -66,8 +68,29 @@ pub fn save_global_config(cfg: &GlobalConfig) -> Result<PathBuf> {
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
     let text = toml::to_string_pretty(cfg)?;
-    std::fs::write(&path, text).with_context(|| format!("failed to write {}", path.display()))?;
+    write_private_file(&path, &text)
+        .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(path)
+}
+
+/// Writes a file only the owner can access (`0600` on Unix), since the global config holds the
+/// API token. Permissions are tightened before writing so existing files are never exposed.
+fn write_private_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    // `mode` only applies to newly created files, so fix up files that already exist.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(text.as_bytes())
 }
 
 pub fn write_local_config(dir: &Path, cfg: &LocalConfig) -> Result<PathBuf> {
@@ -138,5 +161,37 @@ impl ResolvedConfig {
                 "No active project. Pass -P/--project, set TL_PROJECT, or run `tl init <slug>` / `tl project use <slug>`."
             ),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn private_file_is_owner_only_when_created_or_overwritten() {
+        let dir = std::env::temp_dir().join(format!("tl-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let new = dir.join("new.toml");
+        write_private_file(&new, "token = \"a\"\n").unwrap();
+        assert_eq!(mode(&new), 0o600);
+
+        let existing = dir.join("existing.toml");
+        std::fs::write(&existing, "a much longer previous config body\n").unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_file(&existing, "token = \"b\"\n").unwrap();
+        assert_eq!(mode(&existing), 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "token = \"b\"\n"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
