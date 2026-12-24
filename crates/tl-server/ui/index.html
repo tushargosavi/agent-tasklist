@@ -3,143 +3,252 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tasklist (tl) — Issue Explorer</title>
+  <title>Tasklist (tl) — Workspace</title>
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="brand">
-        <span class="logo">tl</span>
-        <h1>Tasklist</h1>
-      </div>
-      <label class="project-picker">
-        <span class="sr-only">Project</span>
-        <select id="project-select" aria-label="Select project" disabled>
-          <option value="">No projects</option>
-        </select>
-      </label>
-    </div>
-
-    <div class="topbar-right">
-      <button type="button" id="btn-new-issue" class="btn btn-primary" title="Create new issue">
-        + New Issue
-      </button>
-      <div class="view-toggle" role="group" aria-label="View mode">
-        <button type="button" id="btn-view-board" class="btn btn-toggle" data-view="board" aria-pressed="true">
-          Board
+  <div class="app-shell">
+    <!-- Far-left narrow icon rail -->
+    <aside class="icon-rail" aria-label="Primary navigation">
+      <div class="rail-top">
+        <button type="button" class="rail-logo" id="rail-home" title="Tasklist">tl</button>
+        <button type="button" class="rail-btn" id="rail-new-issue" title="New issue (C)" aria-label="New issue">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
         </button>
-        <button type="button" id="btn-view-table" class="btn btn-toggle" data-view="table" aria-pressed="false">
-          Table
+        <button type="button" class="rail-btn" id="rail-search" title="Search issues (/)" aria-label="Search issues">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
         </button>
-        <button type="button" id="btn-view-graph" class="btn btn-toggle" data-view="graph" aria-pressed="false">
-          Graph
+        <button type="button" class="rail-btn active" id="rail-issues" title="Issues" aria-label="Issues">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 8l1.7 1.7L10.7 6.2"/></svg>
+        </button>
+        <button type="button" class="rail-btn" id="rail-graph" title="Dependency graph" aria-label="Dependency graph">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="4" r="1.8"/><circle cx="8" cy="12" r="1.8"/><path d="M5.4 5.2L7 10.4M10.6 5.2L9 10.4"/></svg>
+        </button>
+        <button type="button" class="rail-btn" id="rail-activity" title="Activity" aria-label="Activity">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 8.5h2.5l1.6-4 2.4 7 1.6-3H14"/></svg>
         </button>
       </div>
-      <button type="button" id="btn-refresh" class="btn btn-ghost" title="Refresh issues">
-        Refresh
-      </button>
-      <button type="button" id="btn-auth" class="btn btn-ghost" title="Configure API token">
-        Token
-      </button>
-      <span class="status" id="server-status">Connecting…</span>
-    </div>
-  </header>
+      <div class="rail-bottom">
+        <span class="rail-status-dot" id="server-status" title="Connecting…"></span>
+        <button type="button" class="rail-btn" id="btn-refresh" title="Refresh" aria-label="Refresh">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
+        </button>
+        <button type="button" class="rail-btn" id="btn-auth" title="API Token" aria-label="API Token">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="8" r="2.75"/><path d="M8.75 8H14M12 8v2M14 8v1.5"/></svg>
+        </button>
+        <button type="button" class="rail-avatar" id="btn-author" title="Set author identity">?</button>
+      </div>
+    </aside>
 
-  <main class="workspace" id="app-root">
-    <div id="banner" class="banner hidden" role="alert"></div>
+    <!-- Left Workspace Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="Workspace sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-title">Work</span>
+        <button type="button" id="btn-new-issue" class="btn btn-sm btn-primary" title="Create new issue">+ New</button>
+      </div>
 
-    <section id="filter-bar" class="filter-bar" aria-label="Issue filters">
-      <div class="filter-row">
-        <input type="search" id="filter-q" class="filter-input filter-search" placeholder="Search title or description…" aria-label="Search issues" />
-        <select id="filter-state" class="filter-input" aria-label="Filter by state">
-          <option value="">All states</option>
-          <option value="open">open</option>
-          <option value="processing">processing</option>
-          <option value="review">review</option>
-          <option value="blocked">blocked</option>
-          <option value="deferred">deferred</option>
-          <option value="done">done</option>
-          <option value="closed">closed</option>
-          <option value="cancelled">cancelled</option>
-        </select>
-        <select id="filter-priority" class="filter-input" aria-label="Filter by priority">
-          <option value="">All priorities</option>
-          <option value="0">P0 (Critical)</option>
-          <option value="1">P1 (High)</option>
-          <option value="2">P2 (Normal)</option>
-          <option value="3">P3 (Low)</option>
-          <option value="4">P4</option>
-          <option value="5">P5 (Backlog)</option>
-        </select>
-        <input type="text" id="filter-type" class="filter-input" list="issue-type-options" placeholder="Type (e.g. bug)" aria-label="Filter by type" />
-        <datalist id="issue-type-options">
-          <option value="task"></option>
-          <option value="bug"></option>
-          <option value="feature"></option>
-          <option value="epic"></option>
-          <option value="chore"></option>
-          <option value="docs"></option>
-          <option value="question"></option>
-        </datalist>
-        <input type="text" id="filter-tag" class="filter-input" placeholder="Tag" aria-label="Filter by tag" />
-        <input type="text" id="filter-assignee" class="filter-input" placeholder="Assignee" aria-label="Filter by assignee" />
-        <label class="filter-check">
-          <input type="checkbox" id="filter-unassigned" />
-          <span>Unassigned</span>
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">Views</div>
+        <nav class="sidebar-nav" id="sidebar-views">
+          <button type="button" class="nav-item active" data-preset="all">
+            <span class="nav-icon">☑</span>
+            <span class="nav-label">All issues</span>
+            <span class="nav-count" id="count-all">0</span>
+          </button>
+          <button type="button" class="nav-item" data-preset="ready">
+            <span class="nav-icon">◎</span>
+            <span class="nav-label">Ready queue</span>
+          </button>
+          <button type="button" class="nav-item" data-preset="working">
+            <span class="nav-icon">◐</span>
+            <span class="nav-label">Working</span>
+            <span class="nav-count" id="count-working">0</span>
+          </button>
+          <button type="button" class="nav-item" data-preset="review">
+            <span class="nav-icon">◉</span>
+            <span class="nav-label">In review</span>
+            <span class="nav-count" id="count-review">0</span>
+          </button>
+          <button type="button" class="nav-item" data-preset="paused">
+            <span class="nav-icon">◌</span>
+            <span class="nav-label">Blocked &amp; deferred</span>
+            <span class="nav-count" id="count-paused">0</span>
+          </button>
+          <button type="button" class="nav-item" data-preset="mine">
+            <span class="nav-icon">☺</span>
+            <span class="nav-label">My work</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section sidebar-projects-section">
+        <div class="sidebar-section-header">
+          <span class="sidebar-section-label">Projects</span>
+          <button type="button" class="btn-icon-xs" id="btn-new-project" title="Create project" aria-label="Create project">+</button>
+        </div>
+        <div class="sidebar-projects" id="sidebar-projects"></div>
+        <!-- Kept synced for keyboard/form compatibility -->
+        <label class="sr-only">
+          <span>Project</span>
+          <select id="project-select" aria-label="Select project" disabled>
+            <option value="">No projects</option>
+          </select>
         </label>
       </div>
+    </aside>
 
-      <details class="advanced-filters">
-        <summary>Advanced filters (PR, session, machine, metadata)</summary>
-        <div class="filter-row advanced-row">
-          <input type="text" id="filter-pr" class="filter-input" placeholder="PR ID (e.g. #42)" aria-label="Filter by PR ID" />
-          <input type="text" id="filter-session" class="filter-input" placeholder="Session ID" aria-label="Filter by session ID" />
-          <input type="text" id="filter-machine" class="filter-input" placeholder="Machine name" aria-label="Filter by machine name" />
-          <input type="text" id="filter-meta" class="filter-input filter-meta" placeholder="Metadata (k=v,k2=v2 or key)" aria-label="Filter by metadata" />
+    <!-- Main Center Workspace -->
+    <div class="main-column">
+      <header class="workspace-topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn-icon mobile-only" id="btn-toggle-sidebar" aria-label="Toggle sidebar">☰</button>
+          <div class="breadcrumb" id="breadcrumb">
+            <span class="breadcrumb-project" id="breadcrumb-project">Tasklist</span>
+          </div>
+          <nav class="view-tabs" id="view-tabs" role="tablist" aria-label="Workspace views">
+            <button type="button" id="btn-view-board" class="tab-btn active" data-view="board" aria-pressed="true">
+              Issues <span class="tab-count" id="issue-count">0</span>
+            </button>
+            <button type="button" id="btn-view-table" class="tab-btn" data-view="table" aria-pressed="false">
+              Table
+            </button>
+            <button type="button" id="btn-view-graph" class="tab-btn" data-view="graph" aria-pressed="false">
+              Graph
+            </button>
+            <button type="button" id="btn-view-activity" class="tab-btn" data-view="activity" aria-pressed="false">
+              Activity
+            </button>
+          </nav>
         </div>
-      </details>
+
+        <div class="topbar-right">
+          <button type="button" id="btn-toggle-filters" class="btn btn-ghost btn-sm" aria-expanded="false">
+            <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>
+            <span>Filter</span>
+            <span id="filter-badge" class="filter-badge hidden">0</span>
+          </button>
+          <button type="button" id="btn-toggle-inspector" class="btn-icon" title="Toggle properties panel" aria-label="Toggle properties panel" aria-pressed="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10.25 2.5v11"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner hidden" role="alert"></div>
+
+      <!-- Collapsible Filter Bar -->
+      <section id="filter-bar" class="filter-bar hidden" aria-label="Issue filters">
+        <div class="filter-row">
+          <input type="search" id="filter-q" class="filter-input filter-search" placeholder="Search title, description, logs…" aria-label="Search issues" />
+          <select id="filter-state" class="filter-input" aria-label="Filter by state">
+            <option value="">All states</option>
+            <option value="open">open</option>
+            <option value="processing">processing</option>
+            <option value="review">review</option>
+            <option value="blocked">blocked</option>
+            <option value="deferred">deferred</option>
+            <option value="done">done</option>
+            <option value="closed">closed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+          <select id="filter-priority" class="filter-input" aria-label="Filter by priority">
+            <option value="">All priorities</option>
+            <option value="0">P0 (Critical)</option>
+            <option value="1">P1 (High)</option>
+            <option value="2">P2 (Normal)</option>
+            <option value="3">P3 (Low)</option>
+            <option value="4">P4</option>
+            <option value="5">P5 (Backlog)</option>
+          </select>
+          <input type="text" id="filter-type" class="filter-input" list="issue-type-options" placeholder="Type" aria-label="Filter by type" />
+          <datalist id="issue-type-options">
+            <option value="task"></option>
+            <option value="bug"></option>
+            <option value="feature"></option>
+            <option value="epic"></option>
+            <option value="chore"></option>
+            <option value="docs"></option>
+            <option value="question"></option>
+          </datalist>
+          <input type="text" id="filter-tag" class="filter-input" placeholder="Tag" aria-label="Filter by tag" />
+          <input type="text" id="filter-assignee" class="filter-input" placeholder="Assignee" aria-label="Filter by assignee" />
+          <label class="filter-check">
+            <input type="checkbox" id="filter-unassigned" />
+            <span>Unassigned</span>
+          </label>
+        </div>
+        <details class="advanced-filters">
+          <summary>More filters (created by, repo, PR, session, machine, metadata)</summary>
+          <div class="filter-row advanced-row">
+            <input type="text" id="filter-created-by" class="filter-input" placeholder="Created by" aria-label="Filter by creator" />
+            <input type="text" id="filter-source-repo" class="filter-input" placeholder="Source repo" aria-label="Filter by source repo" />
+            <input type="text" id="filter-discovered-session" class="filter-input" placeholder="Discovered session" aria-label="Filter by discovered session" />
+            <input type="text" id="filter-pr" class="filter-input" placeholder="PR ID (e.g. #42)" aria-label="Filter by PR ID" />
+            <input type="text" id="filter-session" class="filter-input" placeholder="Session ID" aria-label="Filter by session ID" />
+            <input type="text" id="filter-machine" class="filter-input" placeholder="Machine name" aria-label="Filter by machine name" />
+            <input type="text" id="filter-meta" class="filter-input filter-meta" placeholder="Metadata (k=v,k2=v2)" aria-label="Filter by metadata" />
+          </div>
+        </details>
+      </section>
 
       <div id="active-filters" class="active-filters hidden" aria-label="Active filters"></div>
-    </section>
 
-    <div class="summary-bar" id="summary-bar">
-      <span id="issue-count">0 issues</span>
+      <!-- Main Canvas -->
+      <main class="canvas" id="app-root">
+        <section id="board-view" class="board" aria-label="Kanban board"></section>
+
+        <section id="table-view" class="table-wrap hidden" aria-label="Issues table">
+          <table class="issues-table">
+            <thead>
+              <tr>
+                <th scope="col" data-sort="id" aria-sort="none"><button type="button" class="sort-btn">ID</button></th>
+                <th scope="col" data-sort="priority" aria-sort="ascending"><button type="button" class="sort-btn">Prio</button></th>
+                <th scope="col" data-sort="state" aria-sort="none"><button type="button" class="sort-btn">Status</button></th>
+                <th scope="col" data-sort="type" aria-sort="none"><button type="button" class="sort-btn">Type</button></th>
+                <th scope="col" data-sort="title" aria-sort="none"><button type="button" class="sort-btn">Title</button></th>
+                <th scope="col" data-sort="assignee" aria-sort="none"><button type="button" class="sort-btn">Assignee</button></th>
+                <th scope="col">Repo</th>
+                <th scope="col">Tags</th>
+                <th scope="col" data-sort="updated_at" aria-sort="none"><button type="button" class="sort-btn">Updated</button></th>
+              </tr>
+            </thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </section>
+
+        <section id="graph-view" class="graph-wrap hidden" aria-label="Dependency and epic graph">
+          <div class="graph-legend">
+            <span><span class="legend-line legend-parent"></span> parent → child</span>
+            <span><span class="legend-line legend-blocked"></span> blocker → blocked</span>
+            <span><span class="legend-line legend-discovered"></span> discovered from</span>
+            <span><span class="legend-line legend-relates"></span> relates / duplicates</span>
+          </div>
+          <div id="graph-canvas" class="graph-canvas"></div>
+        </section>
+
+        <section id="activity-view" class="activity-wrap hidden" aria-label="Project activity">
+          <div class="activity-inner">
+            <div class="activity-header">
+              <h2>Activity</h2>
+              <p class="muted">Recent issue updates, creations, and completions across this project.</p>
+            </div>
+            <div id="activity-feed" class="activity-feed"></div>
+          </div>
+        </section>
+
+        <!-- Full-page Issue Detail View (like Linear / Multica) -->
+        <section id="issue-detail-view" class="detail-view hidden" aria-label="Issue details"></section>
+
+        <div id="empty-state" class="empty-state hidden"></div>
+      </main>
     </div>
 
-    <section id="board-view" class="board" aria-label="Kanban board"></section>
+    <!-- Right Properties Inspector -->
+    <aside class="inspector" id="inspector" aria-label="Properties inspector">
+      <div id="inspector-content" class="inspector-content"></div>
+    </aside>
+  </div>
 
-    <section id="table-view" class="table-wrap hidden" aria-label="Issues table">
-      <table class="issues-table">
-        <thead>
-          <tr>
-            <th scope="col" data-sort="id" aria-sort="none"><button type="button" class="sort-btn">ID</button></th>
-            <th scope="col" data-sort="priority" aria-sort="ascending"><button type="button" class="sort-btn">Priority</button></th>
-            <th scope="col" data-sort="state" aria-sort="none"><button type="button" class="sort-btn">State</button></th>
-            <th scope="col" data-sort="type" aria-sort="none"><button type="button" class="sort-btn">Type</button></th>
-            <th scope="col" data-sort="title" aria-sort="none"><button type="button" class="sort-btn">Title</button></th>
-            <th scope="col" data-sort="assignee" aria-sort="none"><button type="button" class="sort-btn">Assignee</button></th>
-            <th scope="col">PR</th>
-            <th scope="col">Tags</th>
-            <th scope="col" data-sort="updated_at" aria-sort="none"><button type="button" class="sort-btn">Updated</button></th>
-          </tr>
-        </thead>
-        <tbody id="table-body"></tbody>
-      </table>
-    </section>
-
-    <section id="graph-view" class="graph-wrap hidden" aria-label="Dependency and epic graph">
-      <div class="graph-legend">
-        <span><span class="legend-line legend-parent"></span> parent → child</span>
-        <span><span class="legend-line legend-blocked"></span> blocker → blocked</span>
-        <span><span class="legend-line legend-relates"></span> relates / duplicates</span>
-      </div>
-      <div id="graph-canvas" class="graph-canvas"></div>
-    </section>
-
-    <div id="empty-state" class="empty-state hidden"></div>
-  </main>
-
+  <!-- Compatibility fallback dialog (kept for tests / deep modal use) -->
   <dialog id="issue-drawer" class="drawer" aria-labelledby="drawer-title">
     <div class="drawer-shell">
       <header class="drawer-header">
@@ -153,6 +262,7 @@
     </div>
   </dialog>
 
+  <!-- Create Issue Dialog -->
   <dialog id="create-dialog" class="modal modal-wide" aria-labelledby="create-dialog-title">
     <form id="create-form" method="dialog" class="modal-body">
       <header class="modal-header">
@@ -163,10 +273,23 @@
         <span>Title *</span>
         <input type="text" id="create-title" required placeholder="Short, imperative issue title" />
       </label>
+      <label class="field">
+        <span>Description</span>
+        <textarea id="create-desc" rows="4" placeholder="Problem, scope, or acceptance criteria (Markdown supported)"></textarea>
+      </label>
       <div class="form-grid">
         <label class="field">
-          <span>Type</span>
-          <input type="text" id="create-type" list="issue-type-options" value="task" />
+          <span>Status</span>
+          <select id="create-state">
+            <option value="open" selected>open</option>
+            <option value="processing">processing</option>
+            <option value="review">review</option>
+            <option value="blocked">blocked</option>
+            <option value="deferred">deferred</option>
+            <option value="done">done</option>
+            <option value="closed">closed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
         </label>
         <label class="field">
           <span>Priority</span>
@@ -180,17 +303,8 @@
           </select>
         </label>
         <label class="field">
-          <span>State</span>
-          <select id="create-state">
-            <option value="open" selected>open</option>
-            <option value="processing">processing</option>
-            <option value="review">review</option>
-            <option value="blocked">blocked</option>
-            <option value="deferred">deferred</option>
-            <option value="done">done</option>
-            <option value="closed">closed</option>
-            <option value="cancelled">cancelled</option>
-          </select>
+          <span>Type</span>
+          <input type="text" id="create-type" list="issue-type-options" value="task" />
         </label>
         <label class="field">
           <span>Assignee</span>
@@ -199,6 +313,28 @@
       </div>
       <div class="form-grid">
         <label class="field">
+          <span>Created by</span>
+          <input type="text" id="create-created-by" placeholder="author / agent" />
+        </label>
+        <label class="field">
+          <span>Source repo</span>
+          <input type="text" id="create-source-repo" placeholder="e.g. druid-rs" />
+        </label>
+        <label class="field">
+          <span>Custom ID</span>
+          <input type="text" id="create-id" placeholder="auto-generated if blank" />
+        </label>
+        <label class="field">
+          <span>Discovered session</span>
+          <input type="text" id="create-discovered-session" placeholder="optional session ID" />
+        </label>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>External ref</span>
+          <input type="text" id="create-external-ref" placeholder="https://github.com/..." />
+        </label>
+        <label class="field">
           <span>PR ID</span>
           <input type="text" id="create-pr-id" placeholder="e.g. #42" />
         </label>
@@ -206,18 +342,14 @@
           <span>PR URL</span>
           <input type="url" id="create-pr-url" placeholder="https://github.com/..." />
         </label>
+        <label class="field">
+          <span>Tags</span>
+          <input type="text" id="create-tags" placeholder="ui, backend" />
+        </label>
       </div>
-      <label class="field">
-        <span>Tags (comma-separated)</span>
-        <input type="text" id="create-tags" placeholder="ui, backend" />
-      </label>
       <label class="field">
         <span>Metadata (comma-separated key=value)</span>
         <input type="text" id="create-meta" placeholder="area=ui, env=prod" />
-      </label>
-      <label class="field">
-        <span>Description</span>
-        <textarea id="create-desc" rows="3" placeholder="Detailed context or acceptance criteria"></textarea>
       </label>
       <p id="create-error" class="error-text hidden" role="alert"></p>
       <footer class="modal-actions">
@@ -227,6 +359,40 @@
     </form>
   </dialog>
 
+  <!-- Create Project Dialog -->
+  <dialog id="project-dialog" class="modal" aria-labelledby="project-dialog-title">
+    <form id="project-form" method="dialog" class="modal-body">
+      <header class="modal-header">
+        <h2 id="project-dialog-title">New Project</h2>
+        <button type="button" id="project-close" class="btn-icon" aria-label="Close">✕</button>
+      </header>
+      <label class="field">
+        <span>Project slug *</span>
+        <input type="text" id="proj-slug" required placeholder="e.g. query-codegen" />
+      </label>
+      <div class="form-grid">
+        <label class="field">
+          <span>Display name</span>
+          <input type="text" id="proj-name" placeholder="Query Codegen" />
+        </label>
+        <label class="field">
+          <span>Issue prefix</span>
+          <input type="text" id="proj-prefix" placeholder="e.g. qc" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Description</span>
+        <textarea id="proj-desc" rows="2" placeholder="Optional project summary"></textarea>
+      </label>
+      <p id="project-error" class="error-text hidden" role="alert"></p>
+      <footer class="modal-actions">
+        <button type="button" id="project-cancel" class="btn btn-ghost">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Project</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Auth Token Dialog -->
   <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
     <form id="auth-form" method="dialog" class="modal-body">
       <header class="modal-header">
@@ -234,17 +400,11 @@
         <button type="button" id="auth-close" class="btn-icon" aria-label="Close">✕</button>
       </header>
       <p class="muted">
-        Enter your <code>TL_API_TOKEN</code> to connect to <code>/api/v1/*</code>. Stored locally in your browser's <code>localStorage</code>.
+        Enter your <code>TL_API_TOKEN</code> to connect to <code>/api/v1/*</code>. Stored locally in <code>localStorage</code>.
       </p>
       <label class="field">
         <span>Bearer Token</span>
-        <input
-          type="password"
-          id="auth-token-input"
-          autocomplete="off"
-          placeholder="tl_..."
-          required
-        />
+        <input type="password" id="auth-token-input" autocomplete="off" placeholder="tl_..." required />
       </label>
       <p id="auth-error" class="error-text hidden" role="alert"></p>
       <footer class="modal-actions">
