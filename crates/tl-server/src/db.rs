@@ -68,6 +68,10 @@ fn row_to_issue(
             .map_err(|e| AppError::Internal(format!("corrupt state: {}", e)))?,
         priority: priority_i64 as u8,
         assignee: row.try_get("assignee")?,
+        created_by: row.try_get("created_by").ok().flatten(),
+        external_ref: row.try_get("external_ref").ok().flatten(),
+        source_repo: row.try_get("source_repo").ok().flatten(),
+        discovered_from_session: row.try_get("discovered_from_session").ok().flatten(),
         claim_expires_at: claim_expires_str.as_deref().map(parse_dt).transpose()?,
         pr_id: row.try_get("pr_id")?,
         pr_url: row.try_get("pr_url")?,
@@ -294,6 +298,14 @@ pub async fn create_issue(
 
     let issue_type = req.issue_type.unwrap_or_default();
     let state = req.state.unwrap_or_default();
+    let custom_id = clean_opt_str(req.id);
+    if let Some(ref cid) = custom_id {
+        validate_issue_id(cid).map_err(AppError::BadRequest)?;
+    }
+    let created_by = clean_opt_str(req.created_by);
+    let external_ref = clean_opt_str(req.external_ref);
+    let source_repo = clean_opt_str(req.source_repo);
+    let discovered_from_session = clean_opt_str(req.discovered_from_session);
     let pr_id = clean_opt_str(req.pr_id);
     let pr_url = clean_opt_str(req.pr_url);
     let now = Utc::now().to_rfc3339();
@@ -305,25 +317,39 @@ pub async fn create_issue(
 
     let mut tx = pool.begin().await?;
 
-    let proj_row = sqlx::query(
-        "UPDATE projects
-         SET next_issue_seq = next_issue_seq + 1, updated_at = ?1
-         WHERE id = ?2
-         RETURNING prefix, next_issue_seq - 1 AS seq",
-    )
-    .bind(&now)
-    .bind(project_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("project '{}' not found", project_id)))?;
+    let issue_id = if let Some(cid) = custom_id {
+        let proj_exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?1")
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if proj_exists.is_none() {
+            return Err(AppError::NotFound(format!(
+                "project '{}' not found",
+                project_id
+            )));
+        }
+        cid
+    } else {
+        let proj_row = sqlx::query(
+            "UPDATE projects
+             SET next_issue_seq = next_issue_seq + 1, updated_at = ?1
+             WHERE id = ?2
+             RETURNING prefix, next_issue_seq - 1 AS seq",
+        )
+        .bind(&now)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("project '{}' not found", project_id)))?;
 
-    let prefix: String = proj_row.try_get("prefix")?;
-    let seq: i64 = proj_row.try_get("seq")?;
-    let issue_id = format!("{}-{}", prefix, seq);
+        let prefix: String = proj_row.try_get("prefix")?;
+        let seq: i64 = proj_row.try_get("seq")?;
+        format!("{}-{}", prefix, seq)
+    };
 
-    sqlx::query(
-        "INSERT INTO issues (id, project_id, title, description, issue_type, state, priority, assignee, pr_id, pr_url, created_at, updated_at, closed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+    let insert_res = sqlx::query(
+        "INSERT INTO issues (id, project_id, title, description, issue_type, state, priority, assignee, created_by, external_ref, source_repo, discovered_from_session, pr_id, pr_url, created_at, updated_at, closed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)",
     )
     .bind(&issue_id)
     .bind(project_id)
@@ -333,12 +359,25 @@ pub async fn create_issue(
     .bind(state.as_str())
     .bind(priority as i64)
     .bind(&req.assignee)
+    .bind(&created_by)
+    .bind(&external_ref)
+    .bind(&source_repo)
+    .bind(&discovered_from_session)
     .bind(&pr_id)
     .bind(&pr_url)
     .bind(&now)
     .bind(&closed_at)
     .execute(&mut *tx)
-    .await?;
+    .await;
+
+    if let Err(e) = insert_res {
+        return match e {
+            sqlx::Error::Database(db_err) if db_err.is_unique_violation() => Err(
+                AppError::Conflict(format!("issue '{}' already exists", issue_id)),
+            ),
+            other => Err(AppError::Database(other)),
+        };
+    }
 
     for tag in normalize_tags(&req.tags) {
         sqlx::query("INSERT OR IGNORE INTO issue_tags (issue_id, tag) VALUES (?1, ?2)")
@@ -381,6 +420,19 @@ pub async fn create_issue(
         )
         .bind(&issue_id)
         .bind(&blocker_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for source_id in req.discovered_from {
+        ensure_issue_exists_tx(&mut tx, &source_id).await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO issue_relations (from_issue_id, to_issue_id, relation_type, created_at)
+             VALUES (?1, ?2, 'discovered_from', ?3)",
+        )
+        .bind(&issue_id)
+        .bind(&source_id)
         .bind(&now)
         .execute(&mut *tx)
         .await?;
@@ -549,7 +601,7 @@ pub async fn list_issues(
         qb.push(" AND i.state = ");
         qb.push_bind(state.as_str().to_string());
     } else if !query.include_closed.unwrap_or(false) {
-        qb.push(" AND i.state NOT IN ('done', 'closed')");
+        qb.push(" AND i.state NOT IN ('done', 'closed', 'cancelled')");
     }
 
     if let Some(issue_type) = query.issue_type {
@@ -578,6 +630,21 @@ pub async fn list_issues(
         qb.push_bind(assignee);
     } else if query.unassigned.unwrap_or(false) {
         qb.push(" AND i.assignee IS NULL");
+    }
+
+    if let Some(created_by) = query.created_by {
+        qb.push(" AND i.created_by = ");
+        qb.push_bind(created_by.trim().to_string());
+    }
+
+    if let Some(source_repo) = query.source_repo {
+        qb.push(" AND i.source_repo = ");
+        qb.push_bind(source_repo.trim().to_string());
+    }
+
+    if let Some(discovered_from_session) = query.discovered_from_session {
+        qb.push(" AND i.discovered_from_session = ");
+        qb.push_bind(discovered_from_session.trim().to_string());
     }
 
     if let Some(tag) = query.tag {
@@ -673,7 +740,7 @@ pub async fn ready_issues(
               JOIN issues blocker ON blocker.id = r.to_issue_id
               WHERE r.from_issue_id = i.id
                 AND r.relation_type = 'blocked_by'
-                AND blocker.state NOT IN ('done', 'closed')
+                AND blocker.state NOT IN ('done', 'closed', 'cancelled')
           )",
     );
 
@@ -811,6 +878,26 @@ pub async fn update_issue(
         None => current.assignee,
     };
 
+    let created_by = match req.created_by {
+        Some(c) => clean_opt_str(c),
+        None => current.created_by,
+    };
+
+    let external_ref = match req.external_ref {
+        Some(e) => clean_opt_str(e),
+        None => current.external_ref,
+    };
+
+    let source_repo = match req.source_repo {
+        Some(r) => clean_opt_str(r),
+        None => current.source_repo,
+    };
+
+    let discovered_from_session = match req.discovered_from_session {
+        Some(s) => clean_opt_str(s),
+        None => current.discovered_from_session,
+    };
+
     let pr_id = match req.pr_id {
         Some(p) => clean_opt_str(p),
         None => current.pr_id,
@@ -859,9 +946,10 @@ pub async fn update_issue(
     sqlx::query(
         "UPDATE issues
          SET title = ?1, description = ?2, issue_type = ?3, state = ?4,
-             priority = ?5, assignee = ?6, pr_id = ?7, pr_url = ?8,
-             updated_at = ?9, closed_at = ?10, claim_expires_at = ?11
-         WHERE id = ?12",
+             priority = ?5, assignee = ?6, created_by = ?7, external_ref = ?8,
+             source_repo = ?9, discovered_from_session = ?10, pr_id = ?11, pr_url = ?12,
+             updated_at = ?13, closed_at = ?14, claim_expires_at = ?15
+         WHERE id = ?16",
     )
     .bind(&title)
     .bind(&description)
@@ -869,6 +957,10 @@ pub async fn update_issue(
     .bind(state.as_str())
     .bind(priority as i64)
     .bind(&assignee)
+    .bind(&created_by)
+    .bind(&external_ref)
+    .bind(&source_repo)
+    .bind(&discovered_from_session)
     .bind(&pr_id)
     .bind(&pr_url)
     .bind(&now_str)
@@ -983,7 +1075,7 @@ pub async fn reap_expired_claims(pool: &SqlitePool) -> Result<Vec<(String, Strin
          WHERE assignee IS NOT NULL
            AND claim_expires_at IS NOT NULL
            AND claim_expires_at <= ?1
-           AND state NOT IN ('done', 'closed')
+           AND state NOT IN ('done', 'closed', 'cancelled')
          RETURNING project_id, id",
     )
     .bind(&now_str)

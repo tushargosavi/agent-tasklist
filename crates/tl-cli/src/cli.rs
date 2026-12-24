@@ -101,8 +101,14 @@ pub enum Commands {
         keep_state: bool,
     },
 
-    /// Change an issue's state (open | processing | review | done | closed)
+    /// Change an issue's state (open | processing | review | blocked | deferred | done | closed | cancelled)
     State { id: String, state: IssueState },
+
+    /// Mark an issue as 'deferred'
+    Defer { id: String },
+
+    /// Mark an issue as 'cancelled'
+    Cancel { id: String },
 
     /// Mark an issue as 'done'
     Done { id: String },
@@ -190,11 +196,11 @@ pub enum Commands {
         output: Option<std::path::PathBuf>,
     },
 
-    /// Import issues into the active project from a JSON or Markdown file
+    /// Import issues into the active project from a JSON, Markdown, or br-beads JSONL file
     Import {
-        /// Path to JSON or Markdown file
+        /// Path to JSON, Markdown, or br-beads JSONL file
         file: std::path::PathBuf,
-        /// Input format: json or markdown (auto-detected from extension if omitted)
+        /// Input format: json, markdown (md), or br-beads (beads, br, jsonl) — auto-detected from extension if omitted
         #[arg(short = 'f', long)]
         format: Option<String>,
     },
@@ -254,6 +260,10 @@ pub struct CreateArgs {
     /// Issue title
     pub title: String,
 
+    /// Optional explicit issue ID (auto-generated if omitted)
+    #[arg(long)]
+    pub id: Option<String>,
+
     /// Issue type (task, bug, feature, epic, chore, docs, question, or custom)
     #[arg(short = 't', long = "type")]
     pub issue_type: Option<IssueType>,
@@ -273,6 +283,22 @@ pub struct CreateArgs {
     /// Assignee
     #[arg(short = 'a', long)]
     pub assignee: Option<String>,
+
+    /// Creator identity (defaults to configured author)
+    #[arg(long = "created-by")]
+    pub created_by: Option<String>,
+
+    /// External reference URL or identifier (e.g. upstream PR or ticket)
+    #[arg(long = "external-ref")]
+    pub external_ref: Option<String>,
+
+    /// Source repository name
+    #[arg(long = "source-repo")]
+    pub source_repo: Option<String>,
+
+    /// Session ID that discovered/created this issue (or set TL_SESSION_ID)
+    #[arg(long = "discovered-from-session", env = "TL_SESSION_ID")]
+    pub discovered_from_session: Option<String>,
 
     /// Pull request ID (e.g. '42' or '#42')
     #[arg(long = "pr")]
@@ -297,6 +323,10 @@ pub struct CreateArgs {
     /// Blocker issue IDs (repeatable)
     #[arg(long = "blocked-by")]
     pub blocked_by: Vec<String>,
+
+    /// Issue IDs this issue was discovered from (repeatable)
+    #[arg(long = "discovered-from")]
+    pub discovered_from: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -305,7 +335,7 @@ pub struct ListArgs {
     #[arg(short = 's', long)]
     pub state: Option<IssueState>,
 
-    /// Include done and closed issues
+    /// Include done, closed, and cancelled issues
     #[arg(long)]
     pub all: bool,
 
@@ -328,6 +358,18 @@ pub struct ListArgs {
     /// Show only unassigned issues
     #[arg(long)]
     pub unassigned: bool,
+
+    /// Filter by creator
+    #[arg(long = "created-by")]
+    pub created_by: Option<String>,
+
+    /// Filter by source repository
+    #[arg(long = "source-repo")]
+    pub source_repo: Option<String>,
+
+    /// Filter by session ID that discovered/created the issue
+    #[arg(long = "discovered-from-session")]
+    pub discovered_from_session: Option<String>,
 
     /// Filter by tag
     #[arg(long)]
@@ -403,6 +445,22 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub clear_assignee: bool,
 
+    /// Set creator identity
+    #[arg(long = "created-by")]
+    pub created_by: Option<String>,
+
+    /// Set external reference URL or identifier
+    #[arg(long = "external-ref")]
+    pub external_ref: Option<String>,
+
+    /// Set source repository name
+    #[arg(long = "source-repo")]
+    pub source_repo: Option<String>,
+
+    /// Set session ID that discovered/created this issue
+    #[arg(long = "discovered-from-session")]
+    pub discovered_from_session: Option<String>,
+
     /// Set PR ID
     #[arg(long = "pr")]
     pub pr_id: Option<String>,
@@ -447,6 +505,9 @@ pub struct LinkArgs {
 
     #[arg(long)]
     pub duplicates: Option<String>,
+
+    #[arg(long = "discovered-from")]
+    pub discovered_from: Option<String>,
 }
 
 #[derive(Debug, Args)]

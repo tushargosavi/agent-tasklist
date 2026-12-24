@@ -12,12 +12,23 @@ pub struct CreateProjectRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateIssueRequest {
+    /// Optional explicit issue ID (auto-generated as `<prefix>-<seq>` if omitted).
+    #[serde(default)]
+    pub id: Option<String>,
     pub title: String,
     pub description: Option<String>,
     pub issue_type: Option<IssueType>,
     pub state: Option<IssueState>,
     pub priority: Option<u8>,
     pub assignee: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
+    #[serde(default)]
+    pub discovered_from_session: Option<String>,
     #[serde(default)]
     pub pr_id: Option<String>,
     #[serde(default)]
@@ -29,6 +40,8 @@ pub struct CreateIssueRequest {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub blocked_by: Vec<String>,
+    #[serde(default)]
+    pub discovered_from: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -39,6 +52,14 @@ pub struct UpdateIssueRequest {
     pub state: Option<IssueState>,
     pub priority: Option<u8>,
     pub assignee: Option<Option<String>>,
+    #[serde(default)]
+    pub created_by: Option<Option<String>>,
+    #[serde(default)]
+    pub external_ref: Option<Option<String>>,
+    #[serde(default)]
+    pub source_repo: Option<Option<String>>,
+    #[serde(default)]
+    pub discovered_from_session: Option<Option<String>>,
     #[serde(default)]
     pub pr_id: Option<Option<String>>,
     #[serde(default)]
@@ -72,6 +93,12 @@ pub struct ListIssuesQuery {
     pub max_priority: Option<u8>,
     pub assignee: Option<String>,
     pub unassigned: Option<bool>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
+    #[serde(default)]
+    pub discovered_from_session: Option<String>,
     pub tag: Option<String>,
     pub pr_id: Option<String>,
     pub session_id: Option<String>,

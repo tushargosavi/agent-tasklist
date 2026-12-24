@@ -22,8 +22,11 @@ enum StateFilter {
     Open,
     Processing,
     Review,
+    Blocked,
+    Deferred,
     Done,
     Closed,
+    Cancelled,
 }
 
 impl StateFilter {
@@ -33,9 +36,12 @@ impl StateFilter {
             Self::Active => Self::Open,
             Self::Open => Self::Processing,
             Self::Processing => Self::Review,
-            Self::Review => Self::Done,
+            Self::Review => Self::Blocked,
+            Self::Blocked => Self::Deferred,
+            Self::Deferred => Self::Done,
             Self::Done => Self::Closed,
-            Self::Closed => Self::All,
+            Self::Closed => Self::Cancelled,
+            Self::Cancelled => Self::All,
         }
     }
 
@@ -46,8 +52,11 @@ impl StateFilter {
             Self::Open => "open",
             Self::Processing => "processing",
             Self::Review => "review",
+            Self::Blocked => "blocked",
+            Self::Deferred => "deferred",
             Self::Done => "done",
             Self::Closed => "closed",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -58,8 +67,11 @@ impl StateFilter {
             Self::Open => state == IssueState::Open,
             Self::Processing => state == IssueState::Processing,
             Self::Review => state == IssueState::Review,
+            Self::Blocked => state == IssueState::Blocked,
+            Self::Deferred => state == IssueState::Deferred,
             Self::Done => state == IssueState::Done,
             Self::Closed => state == IssueState::Closed,
+            Self::Cancelled => state == IssueState::Cancelled,
         }
     }
 }
@@ -319,8 +331,11 @@ fn state_color(state: IssueState) -> Color {
         IssueState::Open => Color::Blue,
         IssueState::Processing => Color::Yellow,
         IssueState::Review => Color::Magenta,
+        IssueState::Blocked => Color::Red,
+        IssueState::Deferred => Color::Cyan,
         IssueState::Done => Color::Green,
         IssueState::Closed => Color::DarkGray,
+        IssueState::Cancelled => Color::DarkGray,
     }
 }
 
@@ -563,6 +578,10 @@ mod tests {
             state,
             priority: 2,
             assignee: None,
+            created_by: None,
+            external_ref: None,
+            source_repo: None,
+            discovered_from_session: None,
             claim_expires_at: None,
             pr_id: None,
             pr_url: None,

@@ -4,7 +4,16 @@
   const STORAGE_VIEW = "tl_view";
   const STORAGE_AUTHOR = "tl_author";
 
-  const STATES = ["open", "processing", "review", "done", "closed"];
+  const STATES = [
+    "open",
+    "processing",
+    "review",
+    "blocked",
+    "deferred",
+    "done",
+    "closed",
+    "cancelled",
+  ];
   const STATE_ORDER = Object.fromEntries(STATES.map((s, i) => [s, i]));
 
   const state = {

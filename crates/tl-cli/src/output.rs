@@ -69,6 +69,22 @@ pub fn print_issue_detail(detail: &IssueDetail) {
         i.priority,
         i.assignee.as_deref().unwrap_or("-")
     );
+    if i.created_by.is_some() || i.source_repo.is_some() || i.discovered_from_session.is_some() {
+        let mut parts = Vec::new();
+        if let Some(ref creator) = i.created_by {
+            parts.push(format!("Created By: {}", creator));
+        }
+        if let Some(ref repo) = i.source_repo {
+            parts.push(format!("Repo: {}", repo));
+        }
+        if let Some(ref sess) = i.discovered_from_session {
+            parts.push(format!("Discovered Session: {}", sess));
+        }
+        println!("{}", parts.join(" | "));
+    }
+    if let Some(ref ext) = i.external_ref {
+        println!("External Ref: {}", ext);
+    }
     if let Some(exp) = i.claim_expires_at {
         println!("Lease Expires: {}", exp.format("%Y-%m-%d %H:%M:%S UTC"));
     }
@@ -236,8 +252,11 @@ fn format_state(state: IssueState) -> String {
         IssueState::Open => state.to_string().blue().to_string(),
         IssueState::Processing => state.to_string().yellow().to_string(),
         IssueState::Review => state.to_string().magenta().to_string(),
+        IssueState::Blocked => state.to_string().red().to_string(),
+        IssueState::Deferred => state.to_string().cyan().to_string(),
         IssueState::Done => state.to_string().green().to_string(),
         IssueState::Closed => state.to_string().dimmed().to_string(),
+        IssueState::Cancelled => state.to_string().dimmed().to_string(),
     }
 }
 

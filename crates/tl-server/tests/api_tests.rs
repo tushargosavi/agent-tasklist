@@ -1060,3 +1060,152 @@ async fn webhooks_crud_and_github_pr_sync() {
     assert!(detail.issue.closed_at.is_some());
     assert_eq!(detail.logs.len(), 2);
 }
+
+#[tokio::test]
+async fn first_class_fields_custom_ids_and_extended_states() {
+    let app = test_app().await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "druid", "prefix": "dr" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Create with custom dotted ID and first-class fields
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/druid/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "id": "druid-msq.1",
+            "title": "Root issue",
+            "created_by": "claude-1",
+            "source_repo": "druid-rs",
+            "external_ref": "https://github.com/apache/druid/pull/19830",
+            "discovered_from_session": "sess-abc-123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let root: IssueDetail = parse(&body);
+    assert_eq!(root.issue.id, "druid-msq.1");
+    assert_eq!(root.issue.created_by.as_deref(), Some("claude-1"));
+    assert_eq!(root.issue.source_repo.as_deref(), Some("druid-rs"));
+    assert_eq!(
+        root.issue.external_ref.as_deref(),
+        Some("https://github.com/apache/druid/pull/19830")
+    );
+    assert_eq!(
+        root.issue.discovered_from_session.as_deref(),
+        Some("sess-abc-123")
+    );
+
+    // Duplicate custom ID returns 409 Conflict
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/druid/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "druid-msq.1", "title": "Dup" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Deferred, blocked, and cancelled issues + discovered_from relation
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/druid/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "id": "druid-def",
+            "title": "Deferred work",
+            "state": "deferred",
+            "discovered_from": ["druid-msq.1"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let def: IssueDetail = parse(&body);
+    assert_eq!(def.issue.state, IssueState::Deferred);
+    assert!(def.issue.closed_at.is_none());
+    assert_eq!(def.relations.len(), 1);
+    assert_eq!(def.relations[0].relation_type, RelationType::DiscoveredFrom);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/druid/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "id": "druid-blk",
+            "title": "Blocked work",
+            "state": "blocked"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/druid/issues",
+        Some(TEST_TOKEN),
+        Some(json!({
+            "id": "druid-can",
+            "title": "Cancelled work",
+            "state": "cancelled"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let can: IssueDetail = parse(&body);
+    assert_eq!(can.issue.state, IssueState::Cancelled);
+    assert!(can.issue.closed_at.is_some());
+
+    // Ready queue only returns open, unassigned, unblocked issues
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/druid/issues/ready",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ready: Vec<Issue> = parse(&body);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id, "druid-msq.1");
+
+    // Default list excludes cancelled (terminal), includes deferred & blocked
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/druid/issues",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let active: Vec<Issue> = parse(&body);
+    assert_eq!(active.len(), 3);
+
+    // Filter by created_by, source_repo, discovered_from_session
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/druid/issues?created_by=claude-1&source_repo=druid-rs&discovered_from_session=sess-abc-123",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let filtered: Vec<Issue> = parse(&body);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, "druid-msq.1");
+}

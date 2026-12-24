@@ -467,8 +467,11 @@ code {
 .state-open { color: #6c8cff; }
 .state-processing { color: #f6b73c; }
 .state-review { color: #c084fc; }
+.state-blocked { color: #f87171; }
+.state-deferred { color: #94a3b8; }
 .state-done { color: #3ddc97; }
 .state-closed { color: var(--muted); }
+.state-cancelled { color: #71717a; text-decoration: line-through; }
 
 .tag-pill {
   font-size: 0.7rem;

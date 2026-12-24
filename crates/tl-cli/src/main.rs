@@ -185,22 +185,29 @@ async fn run() -> Result<()> {
         Commands::Create(c) => {
             let project = cfg.require_project()?;
             let metadata = parse_kv_pairs(&c.meta)?;
+            let created_by = c.created_by.or_else(|| Some(cfg.author.clone()));
             let detail = client
                 .create_issue(
                     project,
                     &CreateIssueRequest {
+                        id: c.id,
                         title: c.title,
                         description: c.desc,
                         issue_type: c.issue_type,
                         state: c.state,
                         priority: c.priority,
                         assignee: c.assignee,
+                        created_by,
+                        external_ref: c.external_ref,
+                        source_repo: c.source_repo,
+                        discovered_from_session: c.discovered_from_session,
                         pr_id: c.pr_id,
                         pr_url: c.pr_url,
                         tags: c.tags,
                         metadata,
                         parent_id: c.parent,
                         blocked_by: c.blocked_by,
+                        discovered_from: c.discovered_from,
                     },
                 )
                 .await?;
@@ -241,6 +248,9 @@ async fn run() -> Result<()> {
                         max_priority,
                         assignee,
                         unassigned: if l.unassigned { Some(true) } else { None },
+                        created_by: l.created_by,
+                        source_repo: l.source_repo,
+                        discovered_from_session: l.discovered_from_session,
                         tag: l.tag,
                         pr_id: l.pr_id,
                         session_id: l.session_id,
@@ -341,6 +351,40 @@ async fn run() -> Result<()> {
             }
         }
 
+        Commands::Defer { id } => {
+            let detail = client
+                .update_issue(
+                    &id,
+                    &UpdateIssueRequest {
+                        state: Some(IssueState::Deferred),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if args.json {
+                print_json(&detail)?;
+            } else {
+                println!("Deferred {}", detail.issue.id);
+            }
+        }
+
+        Commands::Cancel { id } => {
+            let detail = client
+                .update_issue(
+                    &id,
+                    &UpdateIssueRequest {
+                        state: Some(IssueState::Cancelled),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if args.json {
+                print_json(&detail)?;
+            } else {
+                println!("Cancelled {}", detail.issue.id);
+            }
+        }
+
         Commands::Done { id } => {
             let detail = client
                 .update_issue(
@@ -419,6 +463,10 @@ async fn run() -> Result<()> {
                         state: u.state,
                         priority: u.priority,
                         assignee,
+                        created_by: u.created_by.map(Some),
+                        external_ref: u.external_ref.map(Some),
+                        source_repo: u.source_repo.map(Some),
+                        discovered_from_session: u.discovered_from_session.map(Some),
                         pr_id,
                         pr_url,
                         tags: None,
@@ -768,13 +816,14 @@ async fn run() -> Result<()> {
             let project = cfg.require_project()?;
             let explicit_fmt = format
                 .as_deref()
-                .map(|s| s.parse::<export::ExportFormat>().map_err(anyhow::Error::msg))
+                .map(|s| s.parse::<export::ImportFormat>().map_err(anyhow::Error::msg))
                 .transpose()?;
-            let fmt = export::detect_format(&file, explicit_fmt);
+            let fmt = export::detect_import_format(&file, explicit_fmt);
             let raw = export::read_import_file(&file)?;
             let parsed = match fmt {
-                export::ExportFormat::Json => export::parse_json_import(&raw)?,
-                export::ExportFormat::Markdown => export::parse_markdown_import(&raw)?,
+                export::ImportFormat::Json => export::parse_json_import(&raw)?,
+                export::ImportFormat::Markdown => export::parse_markdown_import(&raw)?,
+                export::ImportFormat::BrBeads => export::parse_br_beads_import(&raw)?,
             };
 
             let mut id_map = std::collections::HashMap::new();
@@ -868,8 +917,14 @@ fn collect_relations(l: &LinkArgs) -> Result<Vec<RelationRequest>> {
             target_id: t.clone(),
         });
     }
+    if let Some(t) = &l.discovered_from {
+        out.push(RelationRequest {
+            relation_type: RelationType::DiscoveredFrom,
+            target_id: t.clone(),
+        });
+    }
     if out.is_empty() {
-        bail!("specify at least one relation flag: --parent, --blocked-by, --relates, or --duplicates");
+        bail!("specify at least one relation flag: --parent, --blocked-by, --relates, --duplicates, or --discovered-from");
     }
     Ok(out)
 }

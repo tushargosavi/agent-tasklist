@@ -95,8 +95,11 @@ pub enum IssueState {
     Open,
     Processing,
     Review,
+    Blocked,
+    Deferred,
     Done,
     Closed,
+    Cancelled,
 }
 
 impl IssueState {
@@ -105,13 +108,16 @@ impl IssueState {
             Self::Open => "open",
             Self::Processing => "processing",
             Self::Review => "review",
+            Self::Blocked => "blocked",
+            Self::Deferred => "deferred",
             Self::Done => "done",
             Self::Closed => "closed",
+            Self::Cancelled => "cancelled",
         }
     }
 
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Done | Self::Closed)
+        matches!(self, Self::Done | Self::Closed | Self::Cancelled)
     }
 }
 
@@ -129,10 +135,15 @@ impl FromStr for IssueState {
             "open" => Ok(Self::Open),
             "processing" | "in_progress" | "in-progress" | "wip" => Ok(Self::Processing),
             "review" | "in_review" | "in-review" => Ok(Self::Review),
+            "blocked" => Ok(Self::Blocked),
+            "deferred" | "defer" | "postponed" | "snoozed" => Ok(Self::Deferred),
             "done" => Ok(Self::Done),
             "closed" => Ok(Self::Closed),
+            "cancelled" | "canceled" | "wontfix" | "won't-fix" | "tombstone" => {
+                Ok(Self::Cancelled)
+            }
             other => Err(format!(
-                "invalid state '{}'; expected one of: open, processing, review, done, closed",
+                "invalid state '{}'; expected one of: open, processing, review, blocked, deferred, done, closed, cancelled",
                 other
             )),
         }
@@ -146,6 +157,7 @@ pub enum RelationType {
     BlockedBy,
     RelatesTo,
     Duplicates,
+    DiscoveredFrom,
 }
 
 impl RelationType {
@@ -155,6 +167,7 @@ impl RelationType {
             Self::BlockedBy => "blocked_by",
             Self::RelatesTo => "relates_to",
             Self::Duplicates => "duplicates",
+            Self::DiscoveredFrom => "discovered_from",
         }
     }
 }
@@ -170,12 +183,13 @@ impl FromStr for RelationType {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "parent" => Ok(Self::Parent),
+            "parent" | "parent-child" | "parent_child" => Ok(Self::Parent),
             "blocked_by" | "blocked-by" => Ok(Self::BlockedBy),
-            "relates_to" | "relates-to" | "relates" => Ok(Self::RelatesTo),
+            "relates_to" | "relates-to" | "relates" | "related" => Ok(Self::RelatesTo),
             "duplicates" | "duplicate" => Ok(Self::Duplicates),
+            "discovered_from" | "discovered-from" => Ok(Self::DiscoveredFrom),
             other => Err(format!(
-                "invalid relation type '{}'; expected one of: parent, blocked_by, relates_to, duplicates",
+                "invalid relation type '{}'; expected one of: parent, blocked_by, relates_to, duplicates, discovered_from",
                 other
             )),
         }
@@ -202,6 +216,14 @@ pub struct Issue {
     pub state: IssueState,
     pub priority: u8,
     pub assignee: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<String>,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
+    #[serde(default)]
+    pub discovered_from_session: Option<String>,
     #[serde(default)]
     pub claim_expires_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -368,6 +390,24 @@ pub fn validate_slug(slug: &str) -> Result<(), String> {
         .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
     {
         return Err("identifier must start with a lowercase letter or digit".to_string());
+    }
+    Ok(())
+}
+
+pub fn validate_issue_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 {
+        return Err("issue id must be 1..=128 characters".to_string());
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(
+            "issue id must contain only ASCII alphanumeric characters, '-', '_' or '.'".to_string(),
+        );
+    }
+    if !id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err("issue id must start with an ASCII letter or digit".to_string());
     }
     Ok(())
 }
