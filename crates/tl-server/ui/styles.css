@@ -1394,6 +1394,17 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.rel-item-main .pill {
+  flex-shrink: 0;
+  max-width: none;
+}
+
+.rel-item-main .muted {
+  flex: 1;
   min-width: 0;
 }
 
@@ -1404,6 +1415,8 @@ code {
   font-family: var(--mono);
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   padding: 0;
   text-decoration: underline;
