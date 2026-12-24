@@ -4,6 +4,7 @@
   const STORAGE_VIEW = "tl_view";
   const STORAGE_AUTHOR = "tl_author";
   const STORAGE_INSPECTOR = "tl_inspector";
+  const STORAGE_THEME = "tl_theme";
 
   const STATES = [
     "open",
@@ -82,6 +83,7 @@
   const btnNewIssue = document.getElementById("btn-new-issue");
   const btnNewProject = document.getElementById("btn-new-project");
   const btnToggleFilters = document.getElementById("btn-toggle-filters");
+  const btnToggleTheme = document.getElementById("btn-toggle-theme");
   const btnToggleInspector = document.getElementById("btn-toggle-inspector");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
   const filterBadge = document.getElementById("filter-badge");
@@ -1115,12 +1117,14 @@
     const height = Math.max(320, pad * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap);
 
     const svg = svgEl("svg", { width, height, viewBox: `0 0 ${width} ${height}` });
+    const isDark = document.documentElement.dataset.theme === "dark";
+    const parentColor = isDark ? "#f4f4f5" : "#18181b";
     const defs = svgEl("defs");
     for (const [id, color] of [
-      ["arrow-parent", "#18181b"],
-      ["arrow-blocked", "#d97706"],
-      ["arrow-discovered", "#7c3aed"],
-      ["arrow-relates", "#a1a1aa"],
+      ["arrow-parent", parentColor],
+      ["arrow-blocked", isDark ? "#f59e0b" : "#d97706"],
+      ["arrow-discovered", isDark ? "#a78bfa" : "#7c3aed"],
+      ["arrow-relates", isDark ? "#71717a" : "#a1a1aa"],
     ]) {
       const marker = svgEl("marker", {
         id,
@@ -1153,15 +1157,15 @@
       let dash = "3 4";
       let markerEnd = "url(#arrow-relates)";
       if (r.relation_type === "parent") {
-        stroke = "#18181b";
+        stroke = parentColor;
         dash = "6 4";
         markerEnd = "url(#arrow-parent)";
       } else if (r.relation_type === "blocked_by") {
-        stroke = "#d97706";
+        stroke = isDark ? "#f59e0b" : "#d97706";
         dash = null;
         markerEnd = "url(#arrow-blocked)";
       } else if (r.relation_type === "discovered_from") {
-        stroke = "#7c3aed";
+        stroke = isDark ? "#a78bfa" : "#7c3aed";
         dash = "4 3";
         markerEnd = "url(#arrow-discovered)";
       }
@@ -2173,6 +2177,33 @@
     if (state.filtersOpen) filterInputs.q.focus();
   });
 
+  function applyTheme(theme) {
+    const mode = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = mode;
+    localStorage.setItem(STORAGE_THEME, mode);
+    const isDark = mode === "dark";
+    if (btnToggleTheme) {
+      btnToggleTheme.setAttribute("aria-pressed", String(isDark));
+      const label = isDark ? "Switch to light theme" : "Switch to dark theme";
+      btnToggleTheme.setAttribute("aria-label", label);
+      btnToggleTheme.setAttribute("title", label);
+      const moon = btnToggleTheme.querySelector(".icon-moon");
+      const sun = btnToggleTheme.querySelector(".icon-sun");
+      if (moon) moon.classList.toggle("hidden", isDark);
+      if (sun) sun.classList.toggle("hidden", !isDark);
+    }
+    if (state.view === "graph" && !state.selectedIssueId && state.graph) {
+      renderGraph();
+    }
+  }
+
+  if (btnToggleTheme) {
+    btnToggleTheme.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+    });
+  }
+
   btnToggleInspector.addEventListener("click", () => {
     state.inspectorOpen = !state.inspectorOpen;
     localStorage.setItem(STORAGE_INSPECTOR, String(state.inspectorOpen));
@@ -2428,6 +2459,7 @@
 
   // Boot
   (async function init() {
+    applyTheme(localStorage.getItem(STORAGE_THEME) || "light");
     updateAuthorAvatar();
     setView(state.view);
     await checkHealth();

@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tasklist (tl) — Workspace</title>
+  <script>
+    (function(){var t=localStorage.getItem("tl_theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;})();
+  </script>
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body>
@@ -126,6 +129,10 @@
             <svg class="btn-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>
             <span>Filter</span>
             <span id="filter-badge" class="filter-badge hidden">0</span>
+          </button>
+          <button type="button" id="btn-toggle-theme" class="btn-icon" title="Switch to dark theme" aria-label="Switch to dark theme" aria-pressed="false">
+            <svg class="icon-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z"/></svg>
+            <svg class="icon-sun hidden" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3"/><path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M12.4 3.6l-1.05 1.05M4.65 11.35L3.6 12.4"/></svg>
           </button>
           <button type="button" id="btn-toggle-inspector" class="btn-icon" title="Toggle properties panel" aria-label="Toggle properties panel" aria-pressed="true">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10.25 2.5v11"/></svg>
