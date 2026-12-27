@@ -29,6 +29,9 @@
   const STATE_ORDER = Object.fromEntries(STATES.map((s, i) => [s, i]));
   const PRIO_LABELS = ["P0 · Critical", "P1 · High", "P2 · Normal", "P3 · Low", "P4", "P5 · Backlog"];
   const RELATION_TYPES = ["parent", "blocked_by", "relates_to", "duplicates", "discovered_from"];
+  const BUILTIN_TYPES = new Set(["task", "bug", "feature", "epic", "chore", "docs", "question"]);
+  const TERMINAL_STATES = new Set(["done", "closed", "cancelled"]);
+  const UNTAGGED_KEY = "__untagged__";
 
   const state = {
     token: localStorage.getItem(STORAGE_TOKEN) || "",
@@ -37,10 +40,15 @@
     allProjectIssues: [],
     issues: [],
     graph: null,
-    view: ["board", "table", "graph", "activity"].includes(localStorage.getItem(STORAGE_VIEW))
+    view: ["board", "table", "tags", "graph", "activity"].includes(localStorage.getItem(STORAGE_VIEW))
       ? localStorage.getItem(STORAGE_VIEW)
       : "board",
     preset: "all", // all | ready | working | review | paused | mine
+    selectedTags: [],
+    tagSearch: "",
+    tagSort: "count", // count | active | alpha | recent
+    tagStatusFilter: "all", // all | active | done
+    tagIssueSearch: "",
     selectedIssueId: null,
     selectedIssueDetail: null,
     inspectorOpen: localStorage.getItem(STORAGE_INSPECTOR) !== "false",
@@ -75,8 +83,11 @@
   const viewTabs = document.getElementById("view-tabs");
   const btnViewBoard = document.getElementById("btn-view-board");
   const btnViewTable = document.getElementById("btn-view-table");
+  const btnViewTags = document.getElementById("btn-view-tags");
   const btnViewGraph = document.getElementById("btn-view-graph");
   const btnViewActivity = document.getElementById("btn-view-activity");
+  const tagCountEl = document.getElementById("tag-count");
+  const tagDatalist = document.getElementById("project-tag-options");
   const btnRefresh = document.getElementById("btn-refresh");
   const btnAuth = document.getElementById("btn-auth");
   const btnAuthor = document.getElementById("btn-author");
@@ -94,6 +105,7 @@
   const boardView = document.getElementById("board-view");
   const tableView = document.getElementById("table-view");
   const tableBody = document.getElementById("table-body");
+  const tagsView = document.getElementById("tags-view");
   const graphView = document.getElementById("graph-view");
   const graphCanvas = document.getElementById("graph-canvas");
   const activityView = document.getElementById("activity-view");
@@ -165,6 +177,116 @@
 
   function statusDotEl(st) {
     return el("span", { class: `status-dot st-${st}`, title: STATE_LABELS[st] || st });
+  }
+
+  function hashPaletteIndex(str) {
+    const s = String(str || "").trim().toLowerCase();
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0) % 12;
+  }
+
+  function typeColorClass(issueType) {
+    const norm = String(issueType || "task").trim().toLowerCase();
+    return BUILTIN_TYPES.has(norm) ? `type-${norm}` : `pal-${hashPaletteIndex(`type:${norm}`)}`;
+  }
+
+  function tagColorClass(tag) {
+    return `pal-${hashPaletteIndex(tag)}`;
+  }
+
+  function typePillEl(issueType, opts = {}) {
+    const label = String(issueType || "task");
+    const cls = `pill pill-type ${typeColorClass(label)}${opts.clickable ? " clickable-pill" : ""}`;
+    const attrs = {
+      class: cls,
+      title: opts.title || (opts.clickable ? `Filter by type ${label}` : `Type: ${label}`),
+    };
+    if (opts.onClick) attrs.onClick = opts.onClick;
+    return el("span", attrs, el("span", { class: "color-dot" }), label);
+  }
+
+  function tagPillEl(tag, opts = {}) {
+    const label = String(tag || "");
+    const cls = `pill pill-tag ${tagColorClass(label)}${opts.clickable ? " clickable-pill" : ""}`;
+    const attrs = {
+      class: cls,
+      title: opts.title || (opts.clickable ? `Filter by tag ${label}` : label),
+    };
+    if (opts.onClick) attrs.onClick = opts.onClick;
+    return el(
+      "span",
+      attrs,
+      el("span", { class: "color-dot" }),
+      opts.prefix ? `${opts.prefix}${label}` : label,
+      opts.suffix ? el("span", { style: "opacity:0.75;font-size:10.5px;" }, opts.suffix) : null
+    );
+  }
+
+  function computeTagStats(issues) {
+    const map = new Map();
+    const untagged = [];
+    for (const issue of issues || []) {
+      const tags = issue.tags || [];
+      if (tags.length === 0) {
+        untagged.push(issue);
+        continue;
+      }
+      const isDone = TERMINAL_STATES.has(issue.state);
+      const ts = new Date(issue.updated_at).getTime() || 0;
+      for (const raw of tags) {
+        const t = String(raw);
+        let entry = map.get(t);
+        if (!entry) {
+          entry = {
+            tag: t,
+            total: 0,
+            active: 0,
+            done: 0,
+            highPrio: 0,
+            latestUpdated: issue.updated_at,
+            latestTs: ts,
+            issues: [],
+          };
+          map.set(t, entry);
+        }
+        entry.total++;
+        if (isDone) entry.done++;
+        else {
+          entry.active++;
+          if (issue.priority <= 1) entry.highPrio++;
+        }
+        if (ts > entry.latestTs) {
+          entry.latestTs = ts;
+          entry.latestUpdated = issue.updated_at;
+        }
+        entry.issues.push(issue);
+      }
+    }
+    const tags = [...map.values()];
+    return { tags, map, untagged };
+  }
+
+  function updateTagDatalist() {
+    if (!tagDatalist) return;
+    const { tags } = computeTagStats(state.allProjectIssues);
+    if (tagCountEl) tagCountEl.textContent = String(tags.length);
+    tagDatalist.innerHTML = "";
+    for (const t of [...tags].sort((a, b) => a.tag.localeCompare(b.tag))) {
+      tagDatalist.append(el("option", { value: t.tag }));
+    }
+  }
+
+  function openTagView(tag) {
+    state.selectedIssueId = null;
+    state.selectedIssueDetail = null;
+    state.selectedTags = tag ? [tag] : [];
+    state.tagStatusFilter = "all";
+    state.tagIssueSearch = "";
+    setView("tags");
   }
 
   function avatarEl(name) {
@@ -483,6 +605,9 @@
     state.projectId = projectId;
     state.selectedIssueId = null;
     state.selectedIssueDetail = null;
+    state.selectedTags = [];
+    state.tagSearch = "";
+    state.tagIssueSearch = "";
     state.graph = null;
     localStorage.setItem(STORAGE_PROJECT, projectId);
     await loadIssues();
@@ -561,13 +686,28 @@
     activeFiltersEl.innerHTML = "";
     const f = state.filters;
     const chips = [];
-    const addChip = (label, clearFn) => chips.push({ label, clearFn });
+    const addChip = (label, clearFn, extraClass = "", hasDot = false) =>
+      chips.push({ label, clearFn, extraClass, hasDot });
 
     if (f.q.trim()) addChip(`q="${f.q.trim()}"`, () => { f.q = ""; filterInputs.q.value = ""; });
     if (f.state) addChip(`status=${f.state}`, () => { f.state = ""; filterInputs.state.value = ""; });
     if (f.priority !== "") addChip(`priority=P${f.priority}`, () => { f.priority = ""; filterInputs.priority.value = ""; });
-    if (f.issue_type.trim()) addChip(`type=${f.issue_type.trim()}`, () => { f.issue_type = ""; filterInputs.issue_type.value = ""; });
-    if (f.tag.trim()) addChip(`tag=${f.tag.trim()}`, () => { f.tag = ""; filterInputs.tag.value = ""; });
+    if (f.issue_type.trim()) {
+      addChip(
+        `type=${f.issue_type.trim()}`,
+        () => { f.issue_type = ""; filterInputs.issue_type.value = ""; },
+        `pill-type ${typeColorClass(f.issue_type.trim())}`,
+        true
+      );
+    }
+    if (f.tag.trim()) {
+      addChip(
+        `tag=${f.tag.trim()}`,
+        () => { f.tag = ""; filterInputs.tag.value = ""; },
+        `pill-tag ${tagColorClass(f.tag.trim())}`,
+        true
+      );
+    }
     if (f.unassigned) addChip("unassigned", () => { f.unassigned = false; filterInputs.unassigned.checked = false; filterInputs.assignee.disabled = false; });
     else if (f.assignee.trim()) addChip(`assignee=${f.assignee.trim()}`, () => { f.assignee = ""; filterInputs.assignee.value = ""; });
     if (f.created_by.trim()) addChip(`created_by=${f.created_by.trim()}`, () => { f.created_by = ""; filterInputs.created_by.value = ""; });
@@ -595,7 +735,8 @@
       activeFiltersEl.append(
         el(
           "span",
-          { class: "filter-chip" },
+          { class: `filter-chip${c.extraClass ? ` ${c.extraClass}` : ""}` },
+          c.hasDot ? el("span", { class: "color-dot" }) : null,
           c.label,
           el(
             "button",
@@ -720,6 +861,7 @@
       }
 
       updateSidebarCounts();
+      updateTagDatalist();
       renderSidebarProjects();
       render();
     } catch (err) {
@@ -730,7 +872,7 @@
   }
 
   function setView(view) {
-    state.view = ["board", "table", "graph", "activity"].includes(view) ? view : "board";
+    state.view = ["board", "table", "tags", "graph", "activity"].includes(view) ? view : "board";
     state.selectedIssueId = null;
     state.selectedIssueDetail = null;
     localStorage.setItem(STORAGE_VIEW, state.view);
@@ -738,6 +880,7 @@
     for (const [v, btn] of [
       ["board", btnViewBoard],
       ["table", btnViewTable],
+      ["tags", btnViewTags],
       ["graph", btnViewGraph],
       ["activity", btnViewActivity],
     ]) {
@@ -747,6 +890,8 @@
     }
 
     document.getElementById("rail-issues").classList.toggle("active", state.view === "board" || state.view === "table");
+    const railTags = document.getElementById("rail-tags");
+    if (railTags) railTags.classList.toggle("active", state.view === "tags");
     document.getElementById("rail-graph").classList.toggle("active", state.view === "graph");
     document.getElementById("rail-activity").classList.toggle("active", state.view === "activity");
 
@@ -886,7 +1031,13 @@
                     el("span", { class: `prio-pill p-${issue.priority}` }, `P${issue.priority}`),
                     el("span", { class: "issue-id" }, issue.id)
                   ),
-                  el("span", { class: "pill" }, issue.issue_type)
+                  typePillEl(issue.issue_type, {
+                    clickable: true,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      applyQuickFilter("issue_type", issue.issue_type);
+                    },
+                  })
                 ),
                 el("h3", { class: "card-title" }, issue.title),
                 el(
@@ -911,18 +1062,14 @@
                     : null,
                   renderPrPill(issue),
                   ...(issue.tags || []).slice(0, 3).map((t) =>
-                    el(
-                      "span",
-                      {
-                        class: "pill clickable-pill",
-                        title: `Filter by tag ${t}`,
-                        onClick: (e) => {
-                          e.stopPropagation();
-                          applyQuickFilter("tag", t);
-                        },
+                    tagPillEl(t, {
+                      clickable: true,
+                      title: `Filter by tag ${t}`,
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        applyQuickFilter("tag", t);
                       },
-                      t
-                    )
+                    })
                   )
                 )
               )
@@ -1011,7 +1158,17 @@
             {},
             el("span", { class: "status-cell" }, statusDotEl(issue.state), STATE_LABELS[issue.state] || issue.state)
           ),
-          el("td", {}, el("span", { class: "pill" }, issue.issue_type)),
+          el(
+            "td",
+            {},
+            typePillEl(issue.issue_type, {
+              clickable: true,
+              onClick: (e) => {
+                e.stopPropagation();
+                applyQuickFilter("issue_type", issue.issue_type);
+              },
+            })
+          ),
           el("td", { style: "font-weight:500;" }, issue.title),
           el(
             "td",
@@ -1033,13 +1190,675 @@
             el(
               "div",
               { class: "card-footer" },
-              ...(issue.tags || []).slice(0, 3).map((t) => el("span", { class: "pill" }, t))
+              ...(issue.tags || []).slice(0, 3).map((t) =>
+                tagPillEl(t, {
+                  clickable: true,
+                  title: `Filter by tag ${t}`,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    applyQuickFilter("tag", t);
+                  },
+                })
+              )
             )
           ),
           el("td", { class: "muted", title: formatDateTime(issue.updated_at) }, formatRelTime(issue.updated_at))
         )
       );
     }
+  }
+
+  // ==================== Tags View ====================
+  function sortTagEntries(entries) {
+    const list = [...entries];
+    switch (state.tagSort) {
+      case "active":
+        return list.sort((a, b) => b.active - a.active || b.total - a.total || a.tag.localeCompare(b.tag));
+      case "alpha":
+        return list.sort((a, b) => a.tag.localeCompare(b.tag));
+      case "recent":
+        return list.sort((a, b) => b.latestTs - a.latestTs || a.tag.localeCompare(b.tag));
+      case "count":
+      default:
+        return list.sort((a, b) => b.total - a.total || a.tag.localeCompare(b.tag));
+    }
+  }
+
+  async function renameTagPrompt(tag) {
+    const next = window.prompt(`Rename or merge tag "${tag}" into:`, tag);
+    if (next === null) return;
+    const trimmed = next.trim().toLowerCase();
+    if (!trimmed || trimmed === tag.toLowerCase()) return;
+    try {
+      await apiFetch(
+        `/projects/${encodeURIComponent(state.projectId)}/tags/${encodeURIComponent(tag)}`,
+        { method: "PATCH", body: { new_tag: trimmed } }
+      );
+      state.selectedTags = state.selectedTags.map((t) => (t === tag ? trimmed : t));
+      state.selectedTags = [...new Set(state.selectedTags)];
+      if (state.filters.tag.trim().toLowerCase() === tag.toLowerCase()) {
+        state.filters.tag = trimmed;
+        filterInputs.tag.value = trimmed;
+      }
+      await loadIssues();
+    } catch (err) {
+      showBanner(`Failed to rename tag: ${err.message}`);
+    }
+  }
+
+  async function deleteTagPrompt(tag, count) {
+    if (!window.confirm(`Remove tag "${tag}" from ${count} issue${count === 1 ? "" : "s"}?`)) {
+      return;
+    }
+    try {
+      await apiFetch(
+        `/projects/${encodeURIComponent(state.projectId)}/tags/${encodeURIComponent(tag)}`,
+        { method: "DELETE" }
+      );
+      state.selectedTags = state.selectedTags.filter((t) => t !== tag);
+      if (state.filters.tag.trim().toLowerCase() === tag.toLowerCase()) {
+        state.filters.tag = "";
+        filterInputs.tag.value = "";
+      }
+      await loadIssues();
+    } catch (err) {
+      showBanner(`Failed to delete tag: ${err.message}`);
+    }
+  }
+
+  function renderTagsView() {
+    tagsView.innerHTML = "";
+    const { tags, map, untagged } = computeTagStats(state.allProjectIssues);
+
+    // Prune any selected tag that no longer exists (except untagged sentinel)
+    state.selectedTags = state.selectedTags.filter(
+      (t) => t === UNTAGGED_KEY || map.has(t)
+    );
+
+    const q = state.tagSearch.trim().toLowerCase();
+    const filteredTags = sortTagEntries(
+      q ? tags.filter((t) => t.tag.toLowerCase().includes(q)) : tags
+    );
+
+    // Overview Grid when no tag is selected
+    if (state.selectedTags.length === 0) {
+      const taggedIssueCount = state.allProjectIssues.length - untagged.length;
+      const searchInput = el("input", {
+        type: "search",
+        class: "filter-input",
+        placeholder: "Search tags…",
+        "aria-label": "Search tags",
+        value: state.tagSearch,
+        onInput: (e) => {
+          state.tagSearch = e.target.value;
+          const pos = e.target.selectionStart;
+          renderTagsView();
+          const next = tagsView.querySelector('input[type="search"]');
+          if (next) {
+            next.focus();
+            if (pos !== null) next.setSelectionRange(pos, pos);
+          }
+        },
+      });
+      const sortSelect = el(
+        "select",
+        {
+          class: "filter-input",
+          "aria-label": "Sort tags",
+          onChange: (e) => {
+            state.tagSort = e.target.value;
+            renderTagsView();
+          },
+        },
+        el("option", { value: "count", selected: state.tagSort === "count" }, "Most issues"),
+        el("option", { value: "active", selected: state.tagSort === "active" }, "Most active"),
+        el("option", { value: "alpha", selected: state.tagSort === "alpha" }, "A → Z"),
+        el("option", { value: "recent", selected: state.tagSort === "recent" }, "Recently updated")
+      );
+
+      const cards = filteredTags.map((t) => {
+        const pct = t.total > 0 ? Math.round((t.done / t.total) * 100) : 0;
+        return el(
+          "button",
+          {
+            type: "button",
+            class: `tag-card ${tagColorClass(t.tag)}`,
+            onClick: () => {
+              state.selectedTags = [t.tag];
+              state.tagStatusFilter = "all";
+              state.tagIssueSearch = "";
+              renderTagsView();
+            },
+          },
+          el(
+            "div",
+            { class: "tag-card-top" },
+            tagPillEl(t.tag),
+            el("span", { class: "nav-count" }, `${t.total} ${t.total === 1 ? "issue" : "issues"}`)
+          ),
+          el(
+            "div",
+            { class: "tag-progress", title: `${pct}% done` },
+            el("div", { class: "tag-progress-fill", style: `width:${pct}%` })
+          ),
+          el(
+            "div",
+            { class: "tag-card-stats" },
+            el("span", {}, `${t.active} active · ${t.done} done`),
+            t.highPrio > 0
+              ? el("span", { class: "prio-pill p-1" }, `${t.highPrio} P0/P1`)
+              : null
+          ),
+          el(
+            "div",
+            { class: "tag-card-meta" },
+            el("span", {}, `Updated ${formatRelTime(t.latestUpdated)}`),
+            el("span", {}, `${pct}%`)
+          )
+        );
+      });
+
+      if (untagged.length > 0 && (!q || "untagged".includes(q))) {
+        const untaggedDone = untagged.filter((i) => TERMINAL_STATES.has(i.state)).length;
+        const untaggedActive = untagged.length - untaggedDone;
+        const pct = Math.round((untaggedDone / untagged.length) * 100);
+        cards.push(
+          el(
+            "button",
+            {
+              type: "button",
+              class: "tag-card",
+              onClick: () => {
+                state.selectedTags = [UNTAGGED_KEY];
+                state.tagStatusFilter = "all";
+                state.tagIssueSearch = "";
+                renderTagsView();
+              },
+            },
+            el(
+              "div",
+              { class: "tag-card-top" },
+              el("span", { class: "pill" }, "Untagged"),
+              el("span", { class: "nav-count" }, `${untagged.length} ${untagged.length === 1 ? "issue" : "issues"}`)
+            ),
+            el(
+              "div",
+              { class: "tag-progress" },
+              el("div", { class: "tag-progress-fill", style: `width:${pct}%` })
+            ),
+            el("div", { class: "tag-card-stats" }, el("span", {}, `${untaggedActive} active · ${untaggedDone} done`)),
+            el("div", { class: "tag-card-meta" }, el("span", {}, "Issues without tags"), el("span", {}, `${pct}%`))
+          )
+        );
+      }
+
+      const overview = el(
+        "div",
+        { class: "tags-overview" },
+        el(
+          "div",
+          { class: "tags-toolbar" },
+          el(
+            "div",
+            { class: "tags-heading" },
+            el("h2", {}, "Tags"),
+            el(
+              "span",
+              { class: "muted", style: "font-size:12.5px;" },
+              `${tags.length} ${tags.length === 1 ? "tag" : "tags"} across ${taggedIssueCount} tagged issues` +
+                (untagged.length > 0 ? ` · ${untagged.length} untagged` : "")
+            )
+          ),
+          el("div", { class: "tags-controls" }, searchInput, sortSelect)
+        ),
+        cards.length > 0
+          ? el("div", { class: "tags-grid" }, ...cards)
+          : el(
+              "div",
+              { class: "empty-state" },
+              q
+                ? `No tags matching "${state.tagSearch}".`
+                : "No tags in this project yet. Add tags when creating or inspecting an issue."
+            )
+      );
+      tagsView.append(overview);
+      return;
+    }
+
+    // Master-Detail view when one or more tags (or Untagged) are selected
+    const isUntagged = state.selectedTags.includes(UNTAGGED_KEY);
+    const activeTags = isUntagged ? [] : state.selectedTags;
+    const singleTag = !isUntagged && activeTags.length === 1 ? activeTags[0] : null;
+
+    let matchingIssues;
+    if (isUntagged) {
+      matchingIssues = [...untagged];
+    } else {
+      matchingIssues = state.allProjectIssues.filter((issue) => {
+        const itags = issue.tags || [];
+        return activeTags.every((t) => itags.includes(t));
+      });
+    }
+
+    const activeCount = matchingIssues.filter((i) => !TERMINAL_STATES.has(i.state)).length;
+    const doneCount = matchingIssues.length - activeCount;
+
+    // Co-occurring tags across matchingIssues
+    const coMap = new Map();
+    if (!isUntagged) {
+      for (const issue of matchingIssues) {
+        for (const t of issue.tags || []) {
+          if (!activeTags.includes(t)) {
+            coMap.set(t, (coMap.get(t) || 0) + 1);
+          }
+        }
+      }
+    }
+    const relatedTags = [...coMap.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 12);
+
+    // Filter within selected tag(s)
+    let visibleIssues = matchingIssues;
+    if (state.tagStatusFilter === "active") {
+      visibleIssues = visibleIssues.filter((i) => !TERMINAL_STATES.has(i.state));
+    } else if (state.tagStatusFilter === "done") {
+      visibleIssues = visibleIssues.filter((i) => TERMINAL_STATES.has(i.state));
+    }
+    const iq = state.tagIssueSearch.trim().toLowerCase();
+    if (iq) {
+      visibleIssues = visibleIssues.filter(
+        (i) =>
+          i.id.toLowerCase().includes(iq) ||
+          i.title.toLowerCase().includes(iq) ||
+          String(i.issue_type).toLowerCase().includes(iq) ||
+          (i.assignee || "").toLowerCase().includes(iq)
+      );
+    }
+    visibleIssues = [...visibleIssues].sort(
+      (a, b) => a.priority - b.priority || parseIssueNum(a.id) - parseIssueNum(b.id)
+    );
+
+    // Left tag sidebar
+    const sidebarSearch = el("input", {
+      type: "search",
+      class: "filter-input",
+      style: "width:100%;min-width:0;",
+      placeholder: "Filter tags…",
+      "aria-label": "Filter tags",
+      value: state.tagSearch,
+      onInput: (e) => {
+        state.tagSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderTagsView();
+        const next = tagsView.querySelector(".tags-sidebar input[type='search']");
+        if (next) {
+          next.focus();
+          if (pos !== null) next.setSelectionRange(pos, pos);
+        }
+      },
+    });
+
+    const sidebarList = el(
+      "div",
+      { class: "tags-sidebar-list" },
+      ...filteredTags.map((t) => {
+        const isSelected = activeTags.includes(t.tag);
+        return el(
+          "button",
+          {
+            type: "button",
+            class: `tag-list-item ${tagColorClass(t.tag)}${isSelected ? " active" : ""}`,
+            title: "Click to view tag (Shift+click to combine)",
+            onClick: (e) => {
+              if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                if (isUntagged) {
+                  state.selectedTags = [t.tag];
+                } else if (isSelected) {
+                  state.selectedTags = state.selectedTags.filter((x) => x !== t.tag);
+                } else {
+                  state.selectedTags = [...state.selectedTags, t.tag];
+                }
+              } else {
+                state.selectedTags = [t.tag];
+              }
+              state.tagIssueSearch = "";
+              renderTagsView();
+            },
+          },
+          el(
+            "span",
+            { class: "tag-list-item-name" },
+            el("span", { class: "color-dot" }),
+            t.tag
+          ),
+          el("span", { class: "nav-count" }, String(t.total))
+        );
+      }),
+      untagged.length > 0 && (!q || "untagged".includes(q))
+        ? el(
+            "button",
+            {
+              type: "button",
+              class: `tag-list-item${isUntagged ? " active" : ""}`,
+              onClick: () => {
+                state.selectedTags = [UNTAGGED_KEY];
+                state.tagIssueSearch = "";
+                renderTagsView();
+              },
+            },
+            el("span", { class: "tag-list-item-name" }, el("span", { class: "color-dot" }), "Untagged"),
+            el("span", { class: "nav-count" }, String(untagged.length))
+          )
+        : null
+    );
+
+    const tagSidebar = el(
+      "aside",
+      { class: "tags-sidebar", "aria-label": "All tags" },
+      el(
+        "div",
+        { class: "tags-sidebar-top" },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-ghost btn-sm",
+            style: "justify-content:flex-start;",
+            onClick: () => {
+              state.selectedTags = [];
+              state.tagIssueSearch = "";
+              renderTagsView();
+            },
+          },
+          `← All tags (${tags.length})`
+        ),
+        sidebarSearch
+      ),
+      sidebarList
+    );
+
+    // Right detail panel
+    const selectedChips = isUntagged
+      ? [el("span", { class: "filter-chip" }, "Untagged")]
+      : activeTags.map((t) =>
+          el(
+            "span",
+            { class: `filter-chip pill-tag ${tagColorClass(t)}` },
+            el("span", { class: "color-dot" }),
+            t,
+            el(
+              "button",
+              {
+                type: "button",
+                "aria-label": `Remove ${t} from selection`,
+                onClick: () => {
+                  state.selectedTags = state.selectedTags.filter((x) => x !== t);
+                  renderTagsView();
+                },
+              },
+              "×"
+            )
+          )
+        );
+
+    const actionButtons = [];
+    if (!isUntagged) {
+      actionButtons.push(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: () => openCreateDialog("open", activeTags),
+          },
+          "+ New issue"
+        )
+      );
+    }
+    if (singleTag) {
+      actionButtons.push(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              state.filters.tag = singleTag;
+              filterInputs.tag.value = singleTag;
+              state.preset = "all";
+              setView("board");
+              loadIssues();
+            },
+          },
+          "Open in Board"
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              state.filters.tag = singleTag;
+              filterInputs.tag.value = singleTag;
+              state.preset = "all";
+              setView("table");
+              loadIssues();
+            },
+          },
+          "Open in Table"
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-ghost btn-sm",
+            title: "Rename or merge this tag across all issues",
+            onClick: () => renameTagPrompt(singleTag),
+          },
+          "Rename"
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-danger btn-sm",
+            title: "Remove this tag from all issues",
+            onClick: () => deleteTagPrompt(singleTag, matchingIssues.length),
+          },
+          "Delete"
+        )
+      );
+    }
+
+    const issueSearchInput = el("input", {
+      type: "search",
+      class: "filter-input",
+      placeholder: "Filter issues…",
+      "aria-label": "Filter issues in tag",
+      value: state.tagIssueSearch,
+      onInput: (e) => {
+        state.tagIssueSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderTagsView();
+        const next = tagsView.querySelector(".tags-detail input[type='search']");
+        if (next) {
+          next.focus();
+          if (pos !== null) next.setSelectionRange(pos, pos);
+        }
+      },
+    });
+
+    // Quick add-tag-to-issue picker for single tag view
+    let quickAddPicker = null;
+    if (singleTag) {
+      const candidates = state.allProjectIssues.filter((i) => !(i.tags || []).includes(singleTag));
+      if (candidates.length > 0) {
+        const sel = el(
+          "select",
+          {
+            class: "filter-input",
+            "aria-label": `Add tag ${singleTag} to an issue`,
+            onChange: async (e) => {
+              const issueId = e.target.value;
+              if (!issueId) return;
+              try {
+                await apiFetch(`/issues/${encodeURIComponent(issueId)}`, {
+                  method: "PATCH",
+                  body: { add_tags: [singleTag] },
+                });
+                await loadIssues();
+              } catch (err) {
+                showBanner(`Failed to tag ${issueId}: ${err.message}`);
+              }
+            },
+          },
+          el("option", { value: "" }, `+ Tag an issue…`),
+          ...candidates.slice(0, 60).map((i) =>
+            el("option", { value: i.id }, `${i.id} — ${i.title.slice(0, 48)}`)
+          )
+        );
+        quickAddPicker = sel;
+      }
+    }
+
+    const issueRows = visibleIssues.map((issue) => {
+      const otherTags = (issue.tags || []).filter((t) => !activeTags.includes(t));
+      return el(
+        "div",
+        {
+          class: "tag-issue-row",
+          "data-issue-id": issue.id,
+          onClick: () => openIssueDetail(issue.id),
+        },
+        el(
+          "div",
+          { class: "tag-issue-main" },
+          el("span", { class: `prio-pill p-${issue.priority}` }, `P${issue.priority}`),
+          statusDotEl(issue.state),
+          el("span", { class: "issue-id" }, issue.id),
+          typePillEl(issue.issue_type),
+          el("span", { class: "tag-issue-title" }, issue.title)
+        ),
+        el(
+          "div",
+          { class: "tag-issue-right" },
+          ...otherTags.slice(0, 3).map((t) =>
+            tagPillEl(t, {
+              clickable: true,
+              title: `Intersect with tag ${t}`,
+              onClick: (e) => {
+                e.stopPropagation();
+                if (!state.selectedTags.includes(t)) {
+                  state.selectedTags = isUntagged ? [t] : [...state.selectedTags, t];
+                  renderTagsView();
+                }
+              },
+            })
+          ),
+          issue.assignee ? avatarEl(issue.assignee) : null,
+          el("span", { class: "muted", style: "font-size:11.5px;min-width:48px;text-align:right;" }, formatRelTime(issue.updated_at)),
+          singleTag
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  class: "meta-del-btn",
+                  title: `Remove "${singleTag}" from ${issue.id}`,
+                  onClick: async (e) => {
+                    e.stopPropagation();
+                    try {
+                      await apiFetch(`/issues/${encodeURIComponent(issue.id)}`, {
+                        method: "PATCH",
+                        body: { remove_tags: [singleTag] },
+                      });
+                      await loadIssues();
+                    } catch (err) {
+                      showBanner(`Failed to untag ${issue.id}: ${err.message}`);
+                    }
+                  },
+                },
+                "×"
+              )
+            : null
+        )
+      );
+    });
+
+    const detailPane = el(
+      "div",
+      { class: "tags-detail" },
+      el(
+        "div",
+        { class: "tag-detail-header" },
+        el(
+          "div",
+          { class: "tag-detail-title-group" },
+          el("div", { class: "tag-selected-pills" }, ...selectedChips),
+          el(
+            "span",
+            { class: "muted", style: "font-size:12.5px;" },
+            `${matchingIssues.length} ${matchingIssues.length === 1 ? "issue" : "issues"} · ${activeCount} active · ${doneCount} done`
+          )
+        ),
+        el("div", { class: "tag-detail-actions" }, ...actionButtons)
+      ),
+      relatedTags.length > 0
+        ? el(
+            "div",
+            { class: "tag-related-bar" },
+            el("span", { class: "muted" }, "Combine with:"),
+            ...relatedTags.map(([rt, cnt]) =>
+              tagPillEl(rt, {
+                clickable: true,
+                prefix: "+ ",
+                suffix: ` (${cnt})`,
+                title: `Show issues tagged with both ${activeTags.join(" + ")} and ${rt}`,
+                onClick: () => {
+                  state.selectedTags = [...state.selectedTags, rt];
+                  renderTagsView();
+                },
+              })
+            )
+          )
+        : null,
+      el(
+        "div",
+        { class: "tag-detail-subbar" },
+        el(
+          "div",
+          { class: "seg-group", role: "group", "aria-label": "Filter by status" },
+          ...[
+            ["all", `All (${matchingIssues.length})`],
+            ["active", `Active (${activeCount})`],
+            ["done", `Done (${doneCount})`],
+          ].map(([k, lbl]) =>
+            el(
+              "button",
+              {
+                type: "button",
+                class: `seg-btn${state.tagStatusFilter === k ? " active" : ""}`,
+                onClick: () => {
+                  state.tagStatusFilter = k;
+                  renderTagsView();
+                },
+              },
+              lbl
+            )
+          )
+        ),
+        el("div", { class: "tags-controls" }, issueSearchInput, quickAddPicker)
+      ),
+      issueRows.length > 0
+        ? el("div", { class: "tag-issues-list" }, ...issueRows)
+        : el(
+            "div",
+            { class: "empty-state" },
+            "No issues match this tag filter."
+          )
+    );
+
+    tagsView.append(el("div", { class: "tags-split" }, tagSidebar, detailPane));
   }
 
   // ==================== Graph View ====================
@@ -1692,9 +2511,15 @@
     }
 
     const counts = Object.fromEntries(STATES.map((s) => [s, 0]));
+    const typeCounts = new Map();
     for (const i of state.allProjectIssues) {
       if (counts[i.state] !== undefined) counts[i.state]++;
+      const t = String(i.issue_type || "task");
+      typeCounts.set(t, (typeCounts.get(t) || 0) + 1);
     }
+    const sortedTypes = [...typeCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const { tags: projectTags } = computeTagStats(state.allProjectIssues);
+    const topTags = [...projectTags].sort((a, b) => b.total - a.total || a.tag.localeCompare(b.tag)).slice(0, 10);
 
     inspectorContent.append(
       el(
@@ -1734,6 +2559,59 @@
             )
           )
         )
+      ),
+      sortedTypes.length > 0 ? el("div", { class: "prop-divider" }) : null,
+      sortedTypes.length > 0
+        ? el(
+            "div",
+            { class: "inspector-section" },
+            el("div", { class: "inspector-header" }, "By type"),
+            el(
+              "div",
+              { class: "prop-list" },
+              ...sortedTypes.map(([t, cnt]) =>
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "prop-stat-row",
+                    onClick: () => applyQuickFilter("issue_type", t),
+                  },
+                  typePillEl(t),
+                  el("span", { class: "nav-count" }, String(cnt))
+                )
+              )
+            )
+          )
+        : null,
+      el("div", { class: "prop-divider" }),
+      el(
+        "div",
+        { class: "inspector-section" },
+        el(
+          "div",
+          { class: "inspector-header" },
+          el("span", {}, `Tags (${projectTags.length})`),
+          el(
+            "button",
+            { type: "button", class: "btn btn-ghost btn-sm", onClick: () => openTagView(null) },
+            "Browse all"
+          )
+        ),
+        topTags.length > 0
+          ? el(
+              "div",
+              { class: "prop-tags" },
+              ...topTags.map((t) =>
+                tagPillEl(t.tag, {
+                  clickable: true,
+                  suffix: ` ${t.total}`,
+                  title: `Browse ${t.total} issues tagged "${t.tag}"`,
+                  onClick: () => openTagView(t.tag),
+                })
+              )
+            )
+          : el("p", { class: "muted", style: "margin:0;font-size:12px;" }, "No tags yet.")
       ),
       el("div", { class: "prop-divider" }),
       el(
@@ -1892,7 +2770,12 @@
     );
 
     // Tags
-    const tagInput = el("input", { type: "text", class: "prop-input", placeholder: "+ Add tag" });
+    const tagInput = el("input", {
+      type: "text",
+      class: "prop-input",
+      list: "project-tag-options",
+      placeholder: "+ Add tag",
+    });
     tagInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -1900,6 +2783,13 @@
         if (t) patchSelectedIssue({ add_tags: [t] });
       }
     });
+
+    const currentTags = new Set(issue.tags || []);
+    const { tags: allProjTags } = computeTagStats(state.allProjectIssues);
+    const suggestions = allProjTags
+      .filter((t) => !currentTags.has(t.tag))
+      .sort((a, b) => b.total - a.total || a.tag.localeCompare(b.tag))
+      .slice(0, 6);
 
     const tagsSection = el(
       "div",
@@ -1911,8 +2801,18 @@
         ...(issue.tags || []).map((t) =>
           el(
             "span",
-            { class: "filter-chip" },
-            t,
+            { class: `filter-chip pill-tag ${tagColorClass(t)}` },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "tag-chip-btn",
+                title: `Browse issues tagged "${t}"`,
+                onClick: () => openTagView(t),
+              },
+              el("span", { class: "color-dot" }),
+              t
+            ),
             el(
               "button",
               {
@@ -1925,7 +2825,25 @@
           )
         )
       ),
-      tagInput
+      tagInput,
+      suggestions.length > 0
+        ? el(
+            "div",
+            { class: "tag-suggestions", title: "Quick-add existing project tags" },
+            ...suggestions.map((s) =>
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: `tag-suggest-btn ${tagColorClass(s.tag)}`,
+                  onClick: () => patchSelectedIssue({ add_tags: [s.tag] }),
+                },
+                el("span", { class: "color-dot" }),
+                `+ ${s.tag}`
+              )
+            )
+          )
+        : null
     );
 
     // Metadata
@@ -2024,7 +2942,17 @@
           { class: "prop-list" },
           el("div", { class: "prop-row" }, el("span", { class: "prop-label" }, "Status"), el("span", { class: "prop-value" }, statusDotEl(issue.state), statusSelect)),
           el("div", { class: "prop-row" }, el("span", { class: "prop-label" }, "Priority"), el("span", { class: "prop-value" }, prioSelect)),
-          el("div", { class: "prop-row" }, el("span", { class: "prop-label" }, "Type"), el("span", { class: "prop-value" }, editablePropInput(issue.issue_type, "task", (v) => v && patchSelectedIssue({ issue_type: v })))),
+          el(
+            "div",
+            { class: "prop-row" },
+            el("span", { class: "prop-label" }, "Type"),
+            el(
+              "span",
+              { class: "prop-value" },
+              el("span", { class: `color-dot ${typeColorClass(issue.issue_type)}` }),
+              editablePropInput(issue.issue_type, "task", (v) => v && patchSelectedIssue({ issue_type: v }))
+            )
+          ),
           el("div", { class: "prop-row" }, el("span", { class: "prop-label" }, "Assignee"), el("span", { class: "prop-value" }, editablePropInput(issue.assignee, "Unassigned", (v) => patchSelectedIssue({ assignee: v })))),
           el("div", { class: "prop-row" }, el("span", { class: "prop-label" }, "Project"), el("span", { class: "prop-value" }, issue.project_id)),
           el("div", { class: "prop-row" }, el("span", { class: "prop-label" }, "Created by"), el("span", { class: "prop-value" }, editablePropInput(issue.created_by, "—", (v) => patchSelectedIssue({ created_by: v })))),
@@ -2084,6 +3012,7 @@
     if (!hasProject) {
       boardView.classList.add("hidden");
       tableView.classList.add("hidden");
+      tagsView.classList.add("hidden");
       graphView.classList.add("hidden");
       activityView.classList.add("hidden");
       detailView.classList.add("hidden");
@@ -2098,6 +3027,7 @@
     detailView.classList.toggle("hidden", !showingDetail);
     boardView.classList.toggle("hidden", showingDetail || state.view !== "board");
     tableView.classList.toggle("hidden", showingDetail || state.view !== "table");
+    tagsView.classList.toggle("hidden", showingDetail || state.view !== "tags");
     graphView.classList.toggle("hidden", showingDetail || state.view !== "graph");
     activityView.classList.toggle("hidden", showingDetail || state.view !== "activity");
 
@@ -2107,6 +3037,8 @@
       renderBoard();
     } else if (state.view === "table") {
       renderTable();
+    } else if (state.view === "tags") {
+      renderTagsView();
     } else if (state.view === "graph") {
       renderGraph();
     } else if (state.view === "activity") {
@@ -2114,13 +3046,16 @@
     }
   }
 
-  function openCreateDialog(defaultState = "open") {
+  function openCreateDialog(defaultState = "open", defaultTags = []) {
     if (!state.projectId) {
       showBanner("Select or create a project before creating an issue.");
       return;
     }
     createForm.reset();
     document.getElementById("create-state").value = defaultState;
+    if (defaultTags && defaultTags.length > 0) {
+      document.getElementById("create-tags").value = defaultTags.join(", ");
+    }
     const author = localStorage.getItem(STORAGE_AUTHOR) || "";
     if (author) document.getElementById("create-created-by").value = author;
     createError.classList.add("hidden");
@@ -2145,6 +3080,7 @@
 
   btnViewBoard.addEventListener("click", () => setView("board"));
   btnViewTable.addEventListener("click", () => setView("table"));
+  btnViewTags.addEventListener("click", () => setView("tags"));
   btnViewGraph.addEventListener("click", () => setView("graph"));
   btnViewActivity.addEventListener("click", () => setView("activity"));
 
@@ -2157,6 +3093,8 @@
     filterInputs.q.focus();
   });
   document.getElementById("rail-issues").addEventListener("click", () => setView("board"));
+  const railTagsBtn = document.getElementById("rail-tags");
+  if (railTagsBtn) railTagsBtn.addEventListener("click", () => setView("tags"));
   document.getElementById("rail-graph").addEventListener("click", () => setView("graph"));
   document.getElementById("rail-activity").addEventListener("click", () => setView("activity"));
 

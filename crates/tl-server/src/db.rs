@@ -1825,3 +1825,155 @@ pub async fn find_issues_by_pr(
     .await?;
     hydrate_issues(pool, rows).await
 }
+
+pub async fn list_project_tags(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<Vec<ProjectTagSummary>, AppError> {
+    ensure_project_exists(pool, project_id).await?;
+    let rows = sqlx::query(
+        "SELECT t.tag AS tag,
+                COUNT(*) AS total,
+                SUM(CASE WHEN i.state IN ('done', 'closed', 'cancelled') THEN 1 ELSE 0 END) AS done
+         FROM issue_tags t
+         INNER JOIN issues i ON i.id = t.issue_id
+         WHERE i.project_id = ?1
+         GROUP BY t.tag
+         ORDER BY total DESC, t.tag ASC",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let tag: String = row.try_get("tag")?;
+        let total: i64 = row.try_get("total")?;
+        let done: i64 = row.try_get("done")?;
+        let total_u = total.max(0) as u64;
+        let done_u = done.max(0) as u64;
+        out.push(ProjectTagSummary {
+            tag,
+            total: total_u,
+            active: total_u.saturating_sub(done_u),
+            done: done_u,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn rename_project_tag(
+    pool: &SqlitePool,
+    project_id: &str,
+    old_tag: &str,
+    new_tag: &str,
+) -> Result<TagMutationResponse, AppError> {
+    ensure_project_exists(pool, project_id).await?;
+    let old_norm = old_tag.trim().to_ascii_lowercase();
+    let new_norm = new_tag.trim().to_ascii_lowercase();
+    if old_norm.is_empty() || new_norm.is_empty() {
+        return Err(AppError::BadRequest("tag name cannot be empty".to_string()));
+    }
+    if old_norm == new_norm {
+        return Err(AppError::BadRequest(
+            "new tag name must differ from existing tag".to_string(),
+        ));
+    }
+
+    let now_str = Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let issue_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT t.issue_id
+         FROM issue_tags t
+         INNER JOIN issues i ON i.id = t.issue_id
+         WHERE i.project_id = ?1 AND t.tag = ?2",
+    )
+    .bind(project_id)
+    .bind(&old_norm)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if issue_ids.is_empty() {
+        return Err(AppError::NotFound(format!(
+            "tag '{}' not found in project '{}'",
+            old_norm, project_id
+        )));
+    }
+
+    for issue_id in &issue_ids {
+        sqlx::query("INSERT OR IGNORE INTO issue_tags (issue_id, tag) VALUES (?1, ?2)")
+            .bind(issue_id)
+            .bind(&new_norm)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM issue_tags WHERE issue_id = ?1 AND tag = ?2")
+            .bind(issue_id)
+            .bind(&old_norm)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+            .bind(&now_str)
+            .bind(issue_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
+    Ok(TagMutationResponse {
+        tag: new_norm,
+        affected_issues: issue_ids.len() as u64,
+    })
+}
+
+pub async fn delete_project_tag(
+    pool: &SqlitePool,
+    project_id: &str,
+    tag: &str,
+) -> Result<TagMutationResponse, AppError> {
+    ensure_project_exists(pool, project_id).await?;
+    let norm = tag.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err(AppError::BadRequest("tag name cannot be empty".to_string()));
+    }
+
+    let now_str = Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let issue_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT t.issue_id
+         FROM issue_tags t
+         INNER JOIN issues i ON i.id = t.issue_id
+         WHERE i.project_id = ?1 AND t.tag = ?2",
+    )
+    .bind(project_id)
+    .bind(&norm)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if issue_ids.is_empty() {
+        return Err(AppError::NotFound(format!(
+            "tag '{}' not found in project '{}'",
+            norm, project_id
+        )));
+    }
+
+    for issue_id in &issue_ids {
+        sqlx::query("DELETE FROM issue_tags WHERE issue_id = ?1 AND tag = ?2")
+            .bind(issue_id)
+            .bind(&norm)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+            .bind(&now_str)
+            .bind(issue_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    tx.commit().await?;
+    Ok(TagMutationResponse {
+        tag: norm,
+        affected_issues: issue_ids.len() as u64,
+    })
+}

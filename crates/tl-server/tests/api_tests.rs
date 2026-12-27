@@ -1209,3 +1209,108 @@ async fn first_class_fields_custom_ids_and_extended_states() {
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "druid-msq.1");
 }
+
+#[tokio::test]
+async fn project_tags_list_rename_merge_and_delete() {
+    let app = test_app().await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "tags-proj", "prefix": "tp" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/tags-proj/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Issue 1", "tags": ["ui", "backend"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/tags-proj/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Issue 2", "state": "done", "tags": ["ui", "frontend"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // List project tags
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/tags-proj/tags",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tags: Vec<ProjectTagSummary> = parse(&body);
+    assert_eq!(tags.len(), 3);
+    assert_eq!(tags[0].tag, "ui");
+    assert_eq!(tags[0].total, 2);
+    assert_eq!(tags[0].active, 1);
+    assert_eq!(tags[0].done, 1);
+
+    // Rename/merge "ui" -> "frontend" (merges cleanly on Issue 2 without duplicate)
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/projects/tags-proj/tags/ui",
+        Some(TEST_TOKEN),
+        Some(json!({ "new_tag": "Frontend" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let renamed: TagMutationResponse = parse(&body);
+    assert_eq!(renamed.tag, "frontend");
+    assert_eq!(renamed.affected_issues, 2);
+
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/tags-proj/tags",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tags: Vec<ProjectTagSummary> = parse(&body);
+    assert_eq!(tags.len(), 2);
+    assert_eq!(tags[0].tag, "frontend");
+    assert_eq!(tags[0].total, 2);
+
+    // Delete "backend" across project
+    let (status, body) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/v1/projects/tags-proj/tags/backend",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let deleted: TagMutationResponse = parse(&body);
+    assert_eq!(deleted.tag, "backend");
+    assert_eq!(deleted.affected_issues, 1);
+
+    // Deleting again -> 404
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/v1/projects/tags-proj/tags/backend",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

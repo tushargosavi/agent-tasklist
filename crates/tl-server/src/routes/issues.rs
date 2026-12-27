@@ -47,6 +47,43 @@ pub async fn project_graph(
     Ok(Json(graph))
 }
 
+pub async fn list_project_tags(
+    State(state): State<AppState>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<ProjectTagSummary>>, AppError> {
+    let tags = db::list_project_tags(&state.pool, &project).await?;
+    Ok(Json(tags))
+}
+
+pub async fn rename_project_tag(
+    State(state): State<AppState>,
+    Path((project, tag)): Path<(String, String)>,
+    Json(req): Json<RenameTagRequest>,
+) -> Result<Json<TagMutationResponse>, AppError> {
+    let res = db::rename_project_tag(&state.pool, &project, &tag, &req.new_tag).await?;
+    state.emit(
+        "tag.renamed",
+        Some(project),
+        None,
+        format!("tag '{}' renamed to '{}' ({} issues)", tag, res.tag, res.affected_issues),
+    );
+    Ok(Json(res))
+}
+
+pub async fn delete_project_tag(
+    State(state): State<AppState>,
+    Path((project, tag)): Path<(String, String)>,
+) -> Result<Json<TagMutationResponse>, AppError> {
+    let res = db::delete_project_tag(&state.pool, &project, &tag).await?;
+    state.emit(
+        "tag.deleted",
+        Some(project),
+        None,
+        format!("tag '{}' removed from {} issues", res.tag, res.affected_issues),
+    );
+    Ok(Json(res))
+}
+
 pub async fn get_issue(
     State(state): State<AppState>,
     Path(id): Path<String>,

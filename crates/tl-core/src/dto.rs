@@ -203,3 +203,22 @@ pub struct CreateWebhookRequest {
     #[serde(default)]
     pub secret: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectTagSummary {
+    pub tag: String,
+    pub total: u64,
+    pub active: u64,
+    pub done: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameTagRequest {
+    pub new_tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagMutationResponse {
+    pub tag: String,
+    pub affected_issues: u64,
+}

@@ -24,6 +24,11 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/projects/{project}/issues/ready", get(issues::ready_issues))
         .route("/projects/{project}/graph", get(issues::project_graph))
+        .route("/projects/{project}/tags", get(issues::list_project_tags))
+        .route(
+            "/projects/{project}/tags/{tag}",
+            axum::routing::patch(issues::rename_project_tag).delete(issues::delete_project_tag),
+        )
         .route(
             "/issues/{id}",
             get(issues::get_issue)
