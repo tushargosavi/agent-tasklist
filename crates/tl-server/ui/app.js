@@ -4,7 +4,9 @@
   const STORAGE_VIEW = "tl_view";
   const STORAGE_AUTHOR = "tl_author";
   const STORAGE_INSPECTOR = "tl_inspector";
+  const STORAGE_SIDEBAR = "tl_sidebar";
   const STORAGE_THEME = "tl_theme";
+  const narrowViewportQuery = window.matchMedia("(max-width: 980px)");
 
   const STATES = [
     "open",
@@ -51,6 +53,9 @@
     tagIssueSearch: "",
     selectedIssueId: null,
     selectedIssueDetail: null,
+    sidebarOpen: narrowViewportQuery.matches
+      ? false
+      : localStorage.getItem(STORAGE_SIDEBAR) !== "false",
     inspectorOpen: localStorage.getItem(STORAGE_INSPECTOR) !== "false",
     filtersOpen: false,
     sortKey: "priority",
@@ -77,6 +82,7 @@
   const statusDot = document.getElementById("server-status");
   const projectSelect = document.getElementById("project-select");
   const sidebar = document.getElementById("sidebar");
+  const sidebarBackdrop = document.getElementById("sidebar-backdrop");
   const sidebarProjects = document.getElementById("sidebar-projects");
   const sidebarViews = document.getElementById("sidebar-views");
   const breadcrumb = document.getElementById("breadcrumb");
@@ -97,6 +103,7 @@
   const btnToggleTheme = document.getElementById("btn-toggle-theme");
   const btnToggleInspector = document.getElementById("btn-toggle-inspector");
   const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
+  const btnCloseSidebar = document.getElementById("btn-close-sidebar");
   const filterBadge = document.getElementById("filter-badge");
   const filterBar = document.getElementById("filter-bar");
   const activeFiltersEl = document.getElementById("active-filters");
@@ -567,7 +574,10 @@
                     type: "button",
                     class: `sub-issue-item${state.selectedIssueId === issue.id ? " active" : ""}`,
                     title: `${issue.id}: ${issue.title}`,
-                    onClick: () => openIssueDetail(issue.id),
+                    onClick: () => {
+                      closeSidebarIfNarrow();
+                      openIssueDetail(issue.id);
+                    },
                   },
                   statusDotEl(issue.state),
                   el("span", { class: "sub-issue-title" }, issue.title)
@@ -602,6 +612,7 @@
   }
 
   async function selectProject(projectId) {
+    closeSidebarIfNarrow();
     state.projectId = projectId;
     state.selectedIssueId = null;
     state.selectedIssueDetail = null;
@@ -3378,6 +3389,7 @@
 
   sidebarViews.querySelectorAll(".nav-item[data-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      closeSidebarIfNarrow();
       state.preset = btn.dataset.preset;
       state.selectedIssueId = null;
       state.selectedIssueDetail = null;
@@ -3458,9 +3470,52 @@
     renderInspector();
   });
 
-  if (btnToggleSidebar) {
-    btnToggleSidebar.addEventListener("click", () => sidebar.classList.toggle("mobile-hidden"));
+  function renderSidebarVisibility() {
+    const isOpen = !!state.sidebarOpen;
+    const isNarrow = narrowViewportQuery.matches;
+    sidebar.classList.toggle("collapsed", !isOpen);
+    if (sidebarBackdrop) {
+      sidebarBackdrop.classList.toggle("hidden", !(isOpen && isNarrow));
+    }
+    if (btnToggleSidebar) {
+      btnToggleSidebar.setAttribute("aria-expanded", String(isOpen));
+      btnToggleSidebar.setAttribute("aria-pressed", String(isOpen));
+      const label = isOpen ? "Hide sidebar ([)" : "Show sidebar ([)";
+      btnToggleSidebar.setAttribute("title", label);
+      btnToggleSidebar.setAttribute("aria-label", isOpen ? "Hide sidebar" : "Show sidebar");
+    }
   }
+
+  function setSidebarOpen(open, { persist = true } = {}) {
+    state.sidebarOpen = !!open;
+    if (persist && !narrowViewportQuery.matches) {
+      localStorage.setItem(STORAGE_SIDEBAR, String(state.sidebarOpen));
+    }
+    renderSidebarVisibility();
+  }
+
+  function closeSidebarIfNarrow() {
+    if (narrowViewportQuery.matches && state.sidebarOpen) {
+      setSidebarOpen(false, { persist: false });
+    }
+  }
+
+  if (btnToggleSidebar) {
+    btnToggleSidebar.addEventListener("click", () => setSidebarOpen(!state.sidebarOpen));
+  }
+  if (btnCloseSidebar) {
+    btnCloseSidebar.addEventListener("click", () => setSidebarOpen(false));
+  }
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
+  }
+  narrowViewportQuery.addEventListener("change", (e) => {
+    if (e.matches) {
+      setSidebarOpen(false, { persist: false });
+    } else {
+      setSidebarOpen(localStorage.getItem(STORAGE_SIDEBAR) !== "false", { persist: false });
+    }
+  });
 
   // Create Project Dialog
   btnNewProject.addEventListener("click", () => {
@@ -3631,8 +3686,15 @@
     if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || authDialog.open || createDialog.open || projectDialog.open) {
       return;
     }
-    if (e.key === "Escape" && state.selectedIssueId) {
-      closeIssueDetail();
+    if (e.key === "Escape") {
+      if (narrowViewportQuery.matches && state.sidebarOpen) {
+        setSidebarOpen(false, { persist: false });
+      } else if (state.selectedIssueId) {
+        closeIssueDetail();
+      }
+    } else if (e.key === "[" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      setSidebarOpen(!state.sidebarOpen);
     } else if (e.key === "c" && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       openCreateDialog();
@@ -3708,6 +3770,7 @@
   // Boot
   (async function init() {
     applyTheme(localStorage.getItem(STORAGE_THEME) || "light");
+    renderSidebarVisibility();
     updateAuthorAvatar();
     setView(state.view);
     await checkHealth();

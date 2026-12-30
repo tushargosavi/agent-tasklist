@@ -373,11 +373,26 @@ code {
   gap: 16px;
 }
 
+.sidebar.collapsed {
+  display: none;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
 .sidebar-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 2px 6px 4px;
+  gap: 8px;
+}
+
+.sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .sidebar-title {
@@ -597,10 +612,19 @@ code {
   align-items: center;
   gap: 2px;
   margin-left: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.view-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .tab-btn {
   position: relative;
+  flex-shrink: 0;
+  white-space: nowrap;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -707,6 +731,7 @@ code {
 .btn-icon {
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -2528,11 +2553,15 @@ dialog::backdrop {
     left: 48px;
     top: 0;
     bottom: 0;
-    z-index: 20;
+    z-index: 30;
     box-shadow: var(--shadow-modal);
   }
-  .sidebar.mobile-hidden {
-    display: none;
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0 0 0 48px;
+    background: var(--backdrop);
+    z-index: 25;
   }
   .mobile-only {
     display: grid;

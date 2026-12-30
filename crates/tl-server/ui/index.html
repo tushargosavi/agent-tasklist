@@ -50,7 +50,10 @@
     <aside class="sidebar" id="sidebar" aria-label="Workspace sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title">Work</span>
-        <button type="button" id="btn-new-issue" class="btn btn-sm btn-primary" title="Create new issue">+ New</button>
+        <div class="sidebar-header-actions">
+          <button type="button" id="btn-new-issue" class="btn btn-sm btn-primary" title="Create new issue">+ New</button>
+          <button type="button" id="btn-close-sidebar" class="btn-icon mobile-only" title="Hide sidebar" aria-label="Hide sidebar">✕</button>
+        </div>
       </div>
 
       <div class="sidebar-section">
@@ -102,12 +105,15 @@
         </label>
       </div>
     </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
     <!-- Main Center Workspace -->
     <div class="main-column">
       <header class="workspace-topbar">
         <div class="topbar-left">
-          <button type="button" class="btn-icon mobile-only" id="btn-toggle-sidebar" aria-label="Toggle sidebar">☰</button>
+          <button type="button" class="btn-icon" id="btn-toggle-sidebar" title="Hide sidebar ([)" aria-label="Hide sidebar" aria-controls="sidebar" aria-expanded="true" aria-pressed="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M5.75 2.5v11"/></svg>
+          </button>
           <div class="breadcrumb" id="breadcrumb">
             <span class="breadcrumb-project" id="breadcrumb-project">Tasklist</span>
           </div>
