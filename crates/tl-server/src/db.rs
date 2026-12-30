@@ -558,12 +558,15 @@ pub async fn get_issue_detail(pool: &SqlitePool, id: &str) -> Result<IssueDetail
         });
     }
 
+    let attachments = list_attachments(pool, id).await?;
+
     Ok(IssueDetail {
         issue,
         relations,
         logs,
         commits,
         sessions,
+        attachments,
     })
 }
 
@@ -1976,4 +1979,190 @@ pub async fn delete_project_tag(
         tag: norm,
         affected_issues: issue_ids.len() as u64,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Attachments
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct AttachmentRecord {
+    pub attachment: IssueAttachment,
+    pub storage_key: String,
+}
+
+fn row_to_attachment_record(row: &sqlx::sqlite::SqliteRow) -> Result<AttachmentRecord, AppError> {
+    let size_i64: i64 = row.try_get("size_bytes")?;
+    Ok(AttachmentRecord {
+        attachment: IssueAttachment {
+            id: row.try_get("id")?,
+            issue_id: row.try_get("issue_id")?,
+            filename: row.try_get("filename")?,
+            content_type: row.try_get("content_type")?,
+            size_bytes: size_i64.max(0) as u64,
+            sha256: row.try_get("sha256")?,
+            uploaded_by: row.try_get("uploaded_by")?,
+            created_at: parse_dt(row.try_get("created_at")?)?,
+        },
+        storage_key: row.try_get("storage_key")?,
+    })
+}
+
+pub async fn get_issue_project_id(pool: &SqlitePool, issue_id: &str) -> Result<String, AppError> {
+    sqlx::query_scalar("SELECT project_id FROM issues WHERE id = ?1")
+        .bind(issue_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("issue '{}' not found", issue_id)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_attachment(
+    pool: &SqlitePool,
+    id: &str,
+    issue_id: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: u64,
+    sha256: &str,
+    storage_key: &str,
+    uploaded_by: &str,
+) -> Result<IssueAttachment, AppError> {
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "INSERT INTO issue_attachments
+         (id, issue_id, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .bind(id)
+    .bind(issue_id)
+    .bind(filename)
+    .bind(content_type)
+    .bind(size_bytes as i64)
+    .bind(sha256)
+    .bind(storage_key)
+    .bind(uploaded_by)
+    .bind(&now_str)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(IssueAttachment {
+        id: id.to_string(),
+        issue_id: issue_id.to_string(),
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes,
+        sha256: sha256.to_string(),
+        uploaded_by: uploaded_by.to_string(),
+        created_at: now,
+    })
+}
+
+pub async fn list_attachments(
+    pool: &SqlitePool,
+    issue_id: &str,
+) -> Result<Vec<IssueAttachment>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id, issue_id, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at
+         FROM issue_attachments
+         WHERE issue_id = ?1
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(issue_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(row_to_attachment_record(&row)?.attachment);
+    }
+    Ok(out)
+}
+
+pub async fn get_attachment_record(
+    pool: &SqlitePool,
+    issue_id: &str,
+    attachment_id: &str,
+) -> Result<AttachmentRecord, AppError> {
+    let row = sqlx::query(
+        "SELECT id, issue_id, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at
+         FROM issue_attachments
+         WHERE issue_id = ?1 AND id = ?2",
+    )
+    .bind(issue_id)
+    .bind(attachment_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(format!(
+            "attachment '{}' not found on issue '{}'",
+            attachment_id, issue_id
+        ))
+    })?;
+
+    row_to_attachment_record(&row)
+}
+
+pub async fn delete_attachment(
+    pool: &SqlitePool,
+    issue_id: &str,
+    attachment_id: &str,
+) -> Result<AttachmentRecord, AppError> {
+    let record = get_attachment_record(pool, issue_id, attachment_id).await?;
+    let now_str = Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("DELETE FROM issue_attachments WHERE issue_id = ?1 AND id = ?2")
+        .bind(issue_id)
+        .bind(attachment_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("UPDATE issues SET updated_at = ?1 WHERE id = ?2")
+        .bind(&now_str)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(record)
+}
+
+pub async fn list_attachment_storage_keys_for_issue(
+    pool: &SqlitePool,
+    issue_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT storage_key FROM issue_attachments WHERE issue_id = ?1")
+            .bind(issue_id)
+            .fetch_all(pool)
+            .await?;
+    Ok(keys)
+}
+
+pub async fn list_attachment_storage_keys_for_project(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT a.storage_key
+         FROM issue_attachments a
+         INNER JOIN issues i ON i.id = a.issue_id
+         WHERE i.project_id = ?1",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(keys)
 }

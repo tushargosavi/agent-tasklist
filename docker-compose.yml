@@ -12,7 +12,10 @@ services:
     environment:
       TL_BIND: "0.0.0.0:7392"
       TL_DB: "/data/tasklist.db"
+      TL_ATTACHMENTS_DIR: "/attachments"
+      TL_MAX_ATTACHMENT_BYTES: "${TL_MAX_ATTACHMENT_BYTES:-26214400}"
       TL_API_TOKEN: "${TL_API_TOKEN:?Set TL_API_TOKEN in environment or .env}"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
       - "${TL_DATA_DIR:-./data}:/data"
+      - "${TL_ATTACHMENTS_DIR:-./data/attachments}:/attachments"

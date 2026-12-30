@@ -1,7 +1,9 @@
 use anyhow::Context;
 use clap::Parser;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
+use tl_server::storage::{AttachmentStorage, DEFAULT_MAX_ATTACHMENT_BYTES};
 use tl_server::{build_router, db, AppState};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -16,6 +18,14 @@ struct Args {
     /// Path to SQLite database file
     #[arg(long, env = "TL_DB", default_value = "tasklist.db")]
     db: String,
+
+    /// Directory for storing uploaded issue attachment files (defaults to <db-dir>/attachments)
+    #[arg(long, env = "TL_ATTACHMENTS_DIR")]
+    attachments_dir: Option<PathBuf>,
+
+    /// Maximum allowed size in bytes for a single uploaded attachment (default: 25 MiB)
+    #[arg(long, env = "TL_MAX_ATTACHMENT_BYTES", default_value_t = DEFAULT_MAX_ATTACHMENT_BYTES)]
+    max_attachment_bytes: u64,
 
     /// Static Bearer API token (generated randomly if omitted)
     #[arg(long, env = "TL_API_TOKEN")]
@@ -52,7 +62,14 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to initialize database at {}", args.db))?;
 
-    let state = AppState::new(pool, api_token).with_github_secret(args.github_secret);
+    let attachments_dir = args
+        .attachments_dir
+        .unwrap_or_else(|| AttachmentStorage::default_for_db(&args.db));
+
+    let state = AppState::new(pool, api_token)
+        .with_github_secret(args.github_secret)
+        .with_attachments_dir(attachments_dir.clone())
+        .with_max_attachment_bytes(args.max_attachment_bytes);
 
     tl_server::routes::webhooks::spawn_webhook_dispatcher(state.clone());
 
@@ -84,7 +101,13 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to bind to {}", args.bind))?;
 
-    tracing::info!(bind = %args.bind, db = %args.db, "tl-server listening");
+    tracing::info!(
+        bind = %args.bind,
+        db = %args.db,
+        attachments_dir = %attachments_dir.display(),
+        max_attachment_bytes = args.max_attachment_bytes,
+        "tl-server listening"
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }

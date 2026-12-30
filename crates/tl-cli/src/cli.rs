@@ -161,6 +161,13 @@ pub enum Commands {
         action: MetaAction,
     },
 
+    /// Manage file attachments on an issue (upload, list, download, delete)
+    #[command(alias = "attachment")]
+    Attach {
+        #[command(subcommand)]
+        action: AttachAction,
+    },
+
     /// Show epic/parent hierarchy and dependency tree for the project or an issue
     Tree {
         /// Optional root issue ID (shows whole project tree if omitted)
@@ -573,6 +580,47 @@ pub enum MetaAction {
     List {
         /// Issue ID
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AttachAction {
+    /// Upload one or more files and attach them to an issue
+    #[command(aliases = ["upload", "put"])]
+    Add {
+        /// Issue ID
+        id: String,
+        /// One or more local file paths to attach
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+        /// Optional override filename (only valid when uploading a single file)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List file attachments on an issue
+    #[command(alias = "ls")]
+    List {
+        /// Issue ID
+        id: String,
+    },
+    /// Download an attachment from an issue
+    #[command(alias = "get")]
+    Download {
+        /// Issue ID
+        id: String,
+        /// Attachment ID
+        attachment_id: String,
+        /// Output file path (defaults to the attachment's filename in current directory)
+        #[arg(short = 'o', long)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Delete an attachment from an issue
+    #[command(alias = "rm")]
+    Delete {
+        /// Issue ID
+        id: String,
+        /// Attachment ID
+        attachment_id: String,
     },
 }
 

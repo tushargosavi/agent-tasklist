@@ -1314,3 +1314,386 @@ async fn project_tags_list_rename_merge_and_delete() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+fn build_multipart_body(
+    boundary: &str,
+    fields: &[(&str, &str)],
+    file_name: &str,
+    file_content_type: &str,
+    file_bytes: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (k, v) in fields {
+        out.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+        out.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", k).as_bytes(),
+        );
+        out.extend_from_slice(v.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+    out.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+            file_name, file_content_type
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(file_bytes);
+    out.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+    out
+}
+
+async fn send_multipart(
+    app: &axum::Router,
+    uri: &str,
+    token: &str,
+    boundary: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Bytes) {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", token))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={}", boundary),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes)
+}
+
+#[tokio::test]
+async fn attachments_upload_list_download_delete_and_security() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "tl-test-att-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let pool = db::init_pool(":memory:").await.unwrap();
+    let app = build_router(
+        AppState::new(pool, TEST_TOKEN).with_attachments_dir(tmp_dir.clone()),
+    );
+
+    // Create project + issue
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "att", "prefix": "att" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/att/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Issue with files" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let issue: IssueDetail = parse(&body);
+    assert!(issue.attachments.is_empty());
+
+    // Upload a file with a path-traversal filename
+    let boundary = "tltestboundary123";
+    let payload = b"hello attachment world\n";
+    let mp = build_multipart_body(
+        boundary,
+        &[("uploaded_by", "alice")],
+        "../../etc/notes.txt",
+        "text/plain",
+        payload,
+    );
+    let (status, body) = send_multipart(
+        &app,
+        &format!("/api/v1/issues/{}/attachments", issue.issue.id),
+        TEST_TOKEN,
+        boundary,
+        mp,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let att: IssueAttachment = parse(&body);
+    assert_eq!(att.filename, "notes.txt");
+    assert_eq!(att.size_bytes, payload.len() as u64);
+    assert_eq!(att.uploaded_by, "alice");
+    assert_eq!(att.sha256.len(), 64);
+
+    // Verify blob exists on disk
+    let shard = &att.id[..2];
+    let disk_path = tmp_dir.join(shard).join(&att.id);
+    assert!(disk_path.exists());
+
+    // Verify GET /issues/{id} includes attachment
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/issues/{}", issue.issue.id),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: IssueDetail = parse(&body);
+    assert_eq!(detail.attachments.len(), 1);
+    assert_eq!(detail.attachments[0].id, att.id);
+
+    // Verify GET /issues/{id}/attachments lists attachment
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/issues/{}/attachments", issue.issue.id),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Vec<IssueAttachment> = parse(&body);
+    assert_eq!(list.len(), 1);
+
+    // Download default (attachment disposition)
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/issues/{}/attachments/{}", issue.issue.id, att.id))
+        .header("authorization", format!("Bearer {}", TEST_TOKEN))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-disposition").unwrap(),
+        "attachment; filename=\"notes.txt\""
+    );
+    assert_eq!(resp.headers().get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(resp.headers().get("content-security-policy").unwrap(), "sandbox");
+    let dl_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&dl_bytes[..], payload);
+
+    // Download inline=true for safe text/plain -> inline disposition
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/issues/{}/attachments/{}?inline=true",
+            issue.issue.id, att.id
+        ))
+        .header("authorization", format!("Bearer {}", TEST_TOKEN))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-disposition").unwrap(),
+        "inline; filename=\"notes.txt\""
+    );
+
+    // Upload SVG and ensure inline=true still forces attachment disposition (XSS defense)
+    let svg_mp = build_multipart_body(
+        boundary,
+        &[],
+        "xss.svg",
+        "image/svg+xml",
+        b"<svg><script>alert(1)</script></svg>",
+    );
+    let (status, body) = send_multipart(
+        &app,
+        &format!("/api/v1/issues/{}/attachments", issue.issue.id),
+        TEST_TOKEN,
+        boundary,
+        svg_mp,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let svg_att: IssueAttachment = parse(&body);
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/issues/{}/attachments/{}?inline=true",
+            issue.issue.id, svg_att.id
+        ))
+        .header("authorization", format!("Bearer {}", TEST_TOKEN))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.headers().get("content-disposition").unwrap(),
+        "attachment; filename=\"xss.svg\""
+    );
+
+    // Create read-only token: can list/download, cannot upload/delete
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/tokens",
+        Some(TEST_TOKEN),
+        Some(json!({ "name": "ro-att", "scope": "read" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ro: CreateTokenResponse = parse(&body);
+
+    let (status, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/issues/{}/attachments/{}", issue.issue.id, att.id),
+        Some(&ro.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let denied_mp = build_multipart_body(boundary, &[], "a.txt", "text/plain", b"x");
+    let (status, _) = send_multipart(
+        &app,
+        &format!("/api/v1/issues/{}/attachments", issue.issue.id),
+        &ro.token,
+        boundary,
+        denied_mp,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/issues/{}/attachments/{}", issue.issue.id, att.id),
+        Some(&ro.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Delete attachment -> 204 and blob removed from disk
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/issues/{}/attachments/{}", issue.issue.id, att.id),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!disk_path.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn attachments_size_limit_and_cascade_cleanup() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "tl-test-att-lim-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let pool = db::init_pool(":memory:").await.unwrap();
+    let app = build_router(
+        AppState::new(pool, TEST_TOKEN)
+            .with_attachments_dir(tmp_dir.clone())
+            .with_max_attachment_bytes(16),
+    );
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(TEST_TOKEN),
+        Some(json!({ "id": "lim", "prefix": "lim" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/lim/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Issue 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let issue1: IssueDetail = parse(&body);
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects/lim/issues",
+        Some(TEST_TOKEN),
+        Some(json!({ "title": "Issue 2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let issue2: IssueDetail = parse(&body);
+
+    let boundary = "tltestlimboundary";
+
+    // Over limit (20 bytes > 16) -> 413 Payload Too Large
+    let big_mp = build_multipart_body(boundary, &[], "big.bin", "application/octet-stream", &[b'A'; 20]);
+    let (status, _) = send_multipart(
+        &app,
+        &format!("/api/v1/issues/{}/attachments", issue1.issue.id),
+        TEST_TOKEN,
+        boundary,
+        big_mp,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Within limit (10 bytes <= 16) on issue 1 -> delete issue 1 cleans disk blob
+    let ok_mp1 = build_multipart_body(boundary, &[], "ok1.bin", "application/octet-stream", b"0123456789");
+    let (status, body) = send_multipart(
+        &app,
+        &format!("/api/v1/issues/{}/attachments", issue1.issue.id),
+        TEST_TOKEN,
+        boundary,
+        ok_mp1,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let att1: IssueAttachment = parse(&body);
+    let path1 = tmp_dir.join(&att1.id[..2]).join(&att1.id);
+    assert!(path1.exists());
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/issues/{}", issue1.issue.id),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!path1.exists());
+
+    // Upload on issue 2 -> delete project cleans disk blob
+    let ok_mp2 = build_multipart_body(boundary, &[], "ok2.bin", "application/octet-stream", b"abcdefghij");
+    let (status, body) = send_multipart(
+        &app,
+        &format!("/api/v1/issues/{}/attachments", issue2.issue.id),
+        TEST_TOKEN,
+        boundary,
+        ok_mp2,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let att2: IssueAttachment = parse(&body);
+    let path2 = tmp_dir.join(&att2.id[..2]).join(&att2.id);
+    assert!(path2.exists());
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/v1/projects/lim",
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!path2.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

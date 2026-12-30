@@ -115,7 +115,11 @@ pub async fn delete_issue(
         .await
         .ok()
         .map(|d| d.issue.project_id);
+    let attachment_keys = db::list_attachment_storage_keys_for_issue(&state.pool, &id)
+        .await
+        .unwrap_or_default();
     db::delete_issue(&state.pool, &id).await?;
+    state.attachments.delete_keys(&attachment_keys).await;
     state.emit("issue.deleted", proj, Some(id), "deleted issue");
     Ok(StatusCode::NO_CONTENT)
 }

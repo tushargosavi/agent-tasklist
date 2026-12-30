@@ -18,17 +18,18 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --home /data --shell /usr/sbin/nologin tasklist \
-    && mkdir -p /data \
-    && chown tasklist:tasklist /data
+    && mkdir -p /data /attachments \
+    && chown tasklist:tasklist /data /attachments
 
 COPY --from=builder /app/target/release/tl-server /usr/local/bin/tl-server
 
 ENV TL_BIND=0.0.0.0:7392 \
     TL_DB=/data/tasklist.db \
+    TL_ATTACHMENTS_DIR=/attachments \
     RUST_LOG=info
 
 EXPOSE 7392
-VOLUME ["/data"]
+VOLUME ["/data", "/attachments"]
 
 USER tasklist
 WORKDIR /data

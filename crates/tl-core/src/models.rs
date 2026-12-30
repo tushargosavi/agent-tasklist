@@ -277,6 +277,18 @@ pub struct IssueSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IssueAttachment {
+    pub id: String,
+    pub issue_id: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub uploaded_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssueDetail {
     #[serde(flatten)]
     pub issue: Issue,
@@ -285,6 +297,8 @@ pub struct IssueDetail {
     pub commits: Vec<CommitRef>,
     #[serde(default)]
     pub sessions: Vec<IssueSession>,
+    #[serde(default)]
+    pub attachments: Vec<IssueAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -437,6 +451,36 @@ pub fn validate_meta_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn sanitize_filename(raw: &str) -> String {
+    // Take only the final path segment (handles both Unix '/' and Windows '\').
+    let base = raw
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or("")
+        .trim();
+
+    // Strip control characters and characters that are problematic in headers/filesystems.
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '<' | '>' | '|' | '?' | '*'))
+        .collect();
+
+    let cleaned = cleaned.trim().trim_matches('.');
+    if cleaned.is_empty() {
+        return "attachment.bin".to_string();
+    }
+
+    // Enforce a 255-byte cap while preserving UTF-8 character boundaries.
+    if cleaned.len() <= 255 {
+        return cleaned.to_string();
+    }
+    let mut end = 255;
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned[..end].to_string()
+}
+
 pub fn default_prefix_for_slug(slug: &str) -> String {
     let alpha: String = slug
         .chars()
@@ -476,5 +520,13 @@ mod tests {
         assert!(validate_slug("").is_err());
         assert!(validate_slug("BadSlug").is_err());
         assert!(validate_slug("-leading").is_err());
+    }
+
+    #[test]
+    fn sanitize_filename_cases() {
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("C:\\Users\\test\\report.pdf"), "report.pdf");
+        assert_eq!(sanitize_filename("  ...  "), "attachment.bin");
+        assert_eq!(sanitize_filename("hello\nworld\".png"), "helloworld.png");
     }
 }

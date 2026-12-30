@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod events;
 pub mod issues;
 pub mod projects;
@@ -5,6 +6,7 @@ pub mod tokens;
 pub mod webhooks;
 
 use crate::AppState;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 
@@ -47,6 +49,16 @@ pub fn api_router() -> Router<AppState> {
         .route("/issues/{id}/sessions", post(issues::add_session))
         .route("/issues/{id}/meta", put(issues::set_metadata))
         .route("/issues/{id}/meta/{key}", delete(issues::delete_metadata))
+        .route(
+            "/issues/{id}/attachments",
+            post(attachments::upload_attachment)
+                .layer(DefaultBodyLimit::disable())
+                .get(attachments::list_attachments),
+        )
+        .route(
+            "/issues/{id}/attachments/{attachment_id}",
+            get(attachments::download_attachment).delete(attachments::delete_attachment),
+        )
         .route("/events", get(events::stream_events))
         .route(
             "/tokens",

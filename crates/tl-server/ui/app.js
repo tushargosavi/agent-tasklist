@@ -480,7 +480,7 @@
       ...(options.headers || {}),
     };
     let body = options.body;
-    if (body !== undefined && typeof body !== "string") {
+    if (body !== undefined && typeof body !== "string" && !(body instanceof FormData)) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
@@ -2132,12 +2132,160 @@
     }
   }
 
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    return `${n} B`;
+  }
+
+  function isPreviewableImage(contentType) {
+    const base = String(contentType || "").split(";")[0].trim().toLowerCase();
+    return base === "image/png" || base === "image/jpeg" || base === "image/gif" || base === "image/webp";
+  }
+
+  function attachmentExtBadge(filename) {
+    const parts = String(filename || "").split(".");
+    if (parts.length < 2) return "FILE";
+    return parts.pop().slice(0, 4).toUpperCase() || "FILE";
+  }
+
+  async function fetchAttachmentBlob(issueId, attachmentId, inline = false) {
+    if (!state.token) {
+      openAuthModal("Please enter your API token to continue.");
+      throw new Error("Missing API token");
+    }
+    const qs = inline ? "?inline=true" : "";
+    const resp = await fetch(
+      `/api/v1/issues/${encodeURIComponent(issueId)}/attachments/${encodeURIComponent(attachmentId)}${qs}`,
+      {
+        headers: { Authorization: `Bearer ${state.token}` },
+      }
+    );
+    if (resp.status === 401) {
+      openAuthModal("Invalid or expired API token (401 Unauthorized).");
+      throw new Error("Unauthorized");
+    }
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${text}`);
+    }
+    return resp.blob();
+  }
+
+  async function downloadAttachmentFile(issueId, att) {
+    try {
+      const blob = await fetchAttachmentBlob(issueId, att.id, false);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = att.filename || att.id;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      showBanner(`Failed to download ${att.filename}: ${err.message}`);
+    }
+  }
+
+  async function openAttachmentPreview(issueId, att) {
+    try {
+      const blob = await fetchAttachmentBlob(issueId, att.id, true);
+      const url = URL.createObjectURL(blob);
+      const dlg = el(
+        "dialog",
+        { class: "modal attachment-preview-dialog" },
+        el(
+          "div",
+          { class: "modal-header" },
+          el(
+            "div",
+            { class: "attachment-preview-title" },
+            el("strong", {}, att.filename),
+            el("span", { class: "muted", style: "font-size:12px;" }, `${formatBytes(att.size_bytes)} · ${att.content_type}`)
+          ),
+          el(
+            "div",
+            { style: "display:flex;gap:6px;align-items:center;" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-ghost btn-sm",
+                onClick: () => downloadAttachmentFile(issueId, att),
+              },
+              "Download"
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                class: "icon-btn",
+                title: "Close preview",
+                onClick: () => dlg.close(),
+              },
+              "✕"
+            )
+          )
+        ),
+        el(
+          "div",
+          { class: "attachment-preview-body" },
+          el("img", { src: url, alt: att.filename })
+        )
+      );
+      dlg.addEventListener("close", () => {
+        URL.revokeObjectURL(url);
+        dlg.remove();
+      });
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg) dlg.close();
+      });
+      document.body.appendChild(dlg);
+      dlg.showModal();
+    } catch (err) {
+      showBanner(`Failed to preview ${att.filename}: ${err.message}`);
+    }
+  }
+
+  async function uploadAttachmentFiles(issueId, fileList, statusEl) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    const uploader = getAuthor() || "web-user";
+    let uploaded = 0;
+    try {
+      for (const file of files) {
+        if (statusEl) {
+          statusEl.textContent = `Uploading ${file.name} (${uploaded + 1}/${files.length})…`;
+        }
+        const form = new FormData();
+        form.append("uploaded_by", uploader);
+        form.append("file", file, file.name);
+        await apiFetch(`/issues/${encodeURIComponent(issueId)}/attachments`, {
+          method: "POST",
+          body: form,
+        });
+        uploaded += 1;
+      }
+      await openIssueDetail(issueId);
+    } catch (err) {
+      showBanner(`Failed to upload attachment: ${err.message}`);
+      if (statusEl) statusEl.textContent = "";
+      if (uploaded > 0) {
+        await openIssueDetail(issueId);
+      }
+    }
+  }
+
   function renderIssueDetailPage(detail) {
     const issue = detail.issue || detail;
     const relations = detail.relations || [];
     const logs = detail.logs || [];
     const commits = detail.commits || [];
     const sessions = detail.sessions || [];
+    const attachments = detail.attachments || [];
 
     detailView.innerHTML = "";
     const doc = el("div", { class: "detail-doc" });
@@ -2344,6 +2492,168 @@
             )
           : el("p", { class: "muted", style: "margin:0;font-size:12.5px;" }, "No linked issues."),
         relForm
+      )
+    );
+
+    // Attachments section
+    const fileInput = el("input", { type: "file", multiple: "true", class: "hidden" });
+    const uploadStatus = el("span", { class: "muted attachment-upload-status" });
+    fileInput.addEventListener("change", async () => {
+      if (fileInput.files && fileInput.files.length > 0) {
+        await uploadAttachmentFiles(issue.id, fileInput.files, uploadStatus);
+        fileInput.value = "";
+      }
+    });
+
+    const dropzone = el(
+      "div",
+      {
+        class: "attachments-dropzone",
+        tabindex: "0",
+        role: "button",
+        "aria-label": "Upload attachments by clicking, dropping files, or pasting an image",
+      },
+      el("span", {}, "Drop files here, paste an image, or "),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-ghost btn-sm",
+          onClick: (e) => {
+            e.stopPropagation();
+            fileInput.click();
+          },
+        },
+        "Choose files"
+      ),
+      uploadStatus,
+      fileInput
+    );
+
+    dropzone.addEventListener("click", (e) => {
+      if (e.target === dropzone) fileInput.click();
+    });
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("drag-over");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.classList.remove("drag-over");
+    });
+    dropzone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("drag-over");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        await uploadAttachmentFiles(issue.id, e.dataTransfer.files, uploadStatus);
+      }
+    });
+    dropzone.addEventListener("paste", async (e) => {
+      const files = e.clipboardData && e.clipboardData.files;
+      if (files && files.length > 0) {
+        e.preventDefault();
+        await uploadAttachmentFiles(issue.id, files, uploadStatus);
+      }
+    });
+
+    const attachmentCards = attachments.map((att) => {
+      const canPreview = isPreviewableImage(att.content_type);
+      const previewEl = canPreview
+        ? el("div", { class: "attachment-thumb", title: `Preview ${att.filename}` }, el("span", { class: "attachment-badge" }, "IMG"))
+        : el("div", { class: "attachment-thumb" }, el("span", { class: "attachment-badge" }, attachmentExtBadge(att.filename)));
+
+      if (canPreview) {
+        previewEl.classList.add("clickable");
+        previewEl.addEventListener("click", () => openAttachmentPreview(issue.id, att));
+        fetchAttachmentBlob(issue.id, att.id, true)
+          .then((blob) => {
+            const url = URL.createObjectURL(blob);
+            const img = el("img", { src: url, alt: att.filename });
+            img.addEventListener("load", () => {
+              // Keep URL alive while rendered; browser releases on page unload
+            });
+            previewEl.innerHTML = "";
+            previewEl.append(img);
+          })
+          .catch(() => {
+            // Keep fallback IMG badge on error
+          });
+      }
+
+      return el(
+        "div",
+        { class: "attachment-card" },
+        previewEl,
+        el(
+          "div",
+          { class: "attachment-info" },
+          el("div", { class: "attachment-name", title: att.filename }, att.filename),
+          el(
+            "div",
+            { class: "attachment-meta muted" },
+            `${formatBytes(att.size_bytes)} · ${att.uploaded_by} · ${formatRelTime(att.created_at)}`
+          )
+        ),
+        el(
+          "div",
+          { class: "attachment-actions" },
+          canPreview
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-ghost btn-sm",
+                  onClick: () => openAttachmentPreview(issue.id, att),
+                },
+                "Preview"
+              )
+            : null,
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-ghost btn-sm",
+              onClick: () => downloadAttachmentFile(issue.id, att),
+            },
+            "Download"
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-ghost btn-sm",
+              title: `Delete ${att.filename}`,
+              onClick: async () => {
+                if (!confirm(`Delete attachment "${att.filename}"?`)) return;
+                try {
+                  await apiFetch(
+                    `/issues/${encodeURIComponent(issue.id)}/attachments/${encodeURIComponent(att.id)}`,
+                    { method: "DELETE" }
+                  );
+                  await openIssueDetail(issue.id);
+                } catch (err) {
+                  showBanner(`Failed to delete attachment: ${err.message}`);
+                }
+              },
+            },
+            "✕"
+          )
+        )
+      );
+    });
+
+    doc.append(
+      el(
+        "section",
+        { class: "detail-section" },
+        el("h3", {}, `Attachments (${attachments.length})`),
+        attachments.length > 0 ? el("div", { class: "attachments-list" }, ...attachmentCards) : null,
+        dropzone
       )
     );
 

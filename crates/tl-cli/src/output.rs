@@ -168,6 +168,21 @@ pub fn print_issue_detail(detail: &IssueDetail) {
         }
     }
 
+    if !detail.attachments.is_empty() {
+        println!("\n{}", "Attachments:".bold());
+        for a in &detail.attachments {
+            println!(
+                "  {}  {}  ({}, {}, by {} at {})",
+                a.id.yellow(),
+                a.filename.cyan(),
+                format_bytes(a.size_bytes),
+                a.content_type,
+                a.uploaded_by,
+                a.created_at.format("%Y-%m-%d %H:%M")
+            );
+        }
+    }
+
     if !detail.logs.is_empty() {
         println!("\n{}", "Session Logs:".bold());
         for l in &detail.logs {
@@ -179,6 +194,44 @@ pub fn print_issue_detail(detail: &IssueDetail) {
             );
         }
     }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    const GB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GB {
+        format!("{:.1} GiB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{:.1} MiB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.1} KiB", bytes as f64 / KB as f64)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+pub fn print_attachments(issue_id: &str, attachments: &[IssueAttachment]) {
+    if attachments.is_empty() {
+        println!("No attachments on {}.", issue_id);
+        return;
+    }
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_BORDERS_ONLY)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec!["ID", "FILENAME", "SIZE", "TYPE", "UPLOADED BY", "CREATED"]);
+    for a in attachments {
+        table.add_row(vec![
+            a.id.clone(),
+            a.filename.clone(),
+            format_bytes(a.size_bytes),
+            a.content_type.clone(),
+            a.uploaded_by.clone(),
+            a.created_at.format("%Y-%m-%d %H:%M").to_string(),
+        ]);
+    }
+    println!("{table}");
 }
 
 pub fn print_metadata(issue_id: &str, metadata: &BTreeMap<String, String>) {

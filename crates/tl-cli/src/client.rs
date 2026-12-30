@@ -323,6 +323,108 @@ impl ApiClient {
         Self::decode(resp).await
     }
 
+    pub async fn upload_attachment(
+        &self,
+        issue_id: &str,
+        file_path: &std::path::Path,
+        filename_override: Option<&str>,
+        uploaded_by: &str,
+    ) -> Result<IssueAttachment> {
+        let bytes = tokio::fs::read(file_path)
+            .await
+            .with_context(|| format!("failed to read file {}", file_path.display()))?;
+        let file_name = filename_override
+            .map(|s| s.to_string())
+            .or_else(|| {
+                file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| "attachment.bin".to_string());
+
+        let part = reqwest::multipart::Part::bytes(bytes).file_name(file_name.clone());
+        let mut form = reqwest::multipart::Form::new()
+            .text("uploaded_by", uploaded_by.to_string())
+            .part("file", part);
+        if let Some(name) = filename_override {
+            form = form.text("filename", name.to_string());
+        }
+
+        let resp = self
+            .http
+            .post(self.url(&format!("/issues/{}/attachments", issue_id)))
+            .multipart(form)
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn list_attachments(&self, issue_id: &str) -> Result<Vec<IssueAttachment>> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/issues/{}/attachments", issue_id)))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::decode(resp).await
+    }
+
+    pub async fn download_attachment(
+        &self,
+        issue_id: &str,
+        attachment_id: &str,
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        let resp = self
+            .http
+            .get(self.url(&format!(
+                "/issues/{}/attachments/{}",
+                issue_id, attachment_id
+            )))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+
+        if !resp.status().is_success() {
+            Self::check_empty(resp).await?;
+            unreachable!();
+        }
+
+        let filename = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|cd| {
+                cd.split(';').find_map(|part| {
+                    let trimmed = part.trim();
+                    trimmed
+                        .strip_prefix("filename=")
+                        .map(|val| val.trim_matches('"').to_string())
+                })
+            });
+
+        let bytes = resp
+            .bytes()
+            .await
+            .context("failed to read attachment response body")?
+            .to_vec();
+        Ok((bytes, filename))
+    }
+
+    pub async fn delete_attachment(&self, issue_id: &str, attachment_id: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url(&format!(
+                "/issues/{}/attachments/{}",
+                issue_id, attachment_id
+            )))
+            .send()
+            .await
+            .context("failed to reach tl-server")?;
+        Self::check_empty(resp).await
+    }
+
     pub async fn create_token(&self, req: &CreateTokenRequest) -> Result<CreateTokenResponse> {
         let resp = self
             .http

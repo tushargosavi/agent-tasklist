@@ -2,12 +2,15 @@ pub mod auth;
 pub mod db;
 pub mod error;
 pub mod routes;
+pub mod storage;
 pub mod ui;
 
+use crate::storage::{AttachmentStorage, DEFAULT_MAX_ATTACHMENT_BYTES};
 use axum::routing::get;
 use axum::{middleware, Json, Router};
 use chrono::Utc;
 use sqlx::SqlitePool;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tl_core::{HealthResponse, TaskEvent};
 use tokio::sync::broadcast;
@@ -20,17 +23,30 @@ pub struct AppState {
     pub api_token: Arc<String>,
     pub events: broadcast::Sender<TaskEvent>,
     pub github_webhook_secret: Option<Arc<String>>,
+    pub attachments: AttachmentStorage,
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool, api_token: impl Into<String>) -> Self {
         let (events, _) = broadcast::channel(256);
+        let default_dir = AttachmentStorage::default_for_db(":memory:");
         Self {
             pool,
             api_token: Arc::new(api_token.into()),
             events,
             github_webhook_secret: None,
+            attachments: AttachmentStorage::new(default_dir, DEFAULT_MAX_ATTACHMENT_BYTES),
         }
+    }
+
+    pub fn with_attachments_dir(mut self, dir: PathBuf) -> Self {
+        self.attachments.root = dir;
+        self
+    }
+
+    pub fn with_max_attachment_bytes(mut self, max_bytes: u64) -> Self {
+        self.attachments.max_bytes = max_bytes;
+        self
     }
 
     pub fn with_github_secret(mut self, secret: Option<String>) -> Self {

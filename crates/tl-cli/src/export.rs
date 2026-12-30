@@ -626,6 +626,7 @@ mod tests {
                 logs: vec![],
                 commits: vec![],
                 sessions: vec![],
+                attachments: vec![],
             }],
             relations: vec![],
         };

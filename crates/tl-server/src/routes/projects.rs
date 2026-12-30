@@ -31,6 +31,10 @@ pub async fn delete_project(
     State(state): State<AppState>,
     Path(project): Path<String>,
 ) -> Result<StatusCode, AppError> {
+    let attachment_keys = db::list_attachment_storage_keys_for_project(&state.pool, &project)
+        .await
+        .unwrap_or_default();
     db::delete_project(&state.pool, &project).await?;
+    state.attachments.delete_keys(&attachment_keys).await;
     Ok(StatusCode::NO_CONTENT)
 }

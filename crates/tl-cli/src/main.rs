@@ -674,6 +674,92 @@ async fn run() -> Result<()> {
             }
         },
 
+        Commands::Attach { action } => match action {
+            AttachAction::Add { id, files, name } => {
+                if name.is_some() && files.len() > 1 {
+                    bail!("--name can only be used when uploading a single file");
+                }
+                let mut uploaded = Vec::with_capacity(files.len());
+                for file in &files {
+                    let att = client
+                        .upload_attachment(&id, file, name.as_deref(), &cfg.author)
+                        .await?;
+                    uploaded.push(att);
+                }
+                if args.json {
+                    if uploaded.len() == 1 {
+                        print_json(&uploaded[0])?;
+                    } else {
+                        print_json(&uploaded)?;
+                    }
+                } else {
+                    for att in &uploaded {
+                        println!(
+                            "Attached {} ({}, id: {}) to {}",
+                            att.filename,
+                            output::format_bytes(att.size_bytes),
+                            att.id,
+                            att.issue_id
+                        );
+                    }
+                }
+            }
+            AttachAction::List { id } => {
+                let attachments = client.list_attachments(&id).await?;
+                if args.json {
+                    print_json(&attachments)?;
+                } else {
+                    output::print_attachments(&id, &attachments);
+                }
+            }
+            AttachAction::Download {
+                id,
+                attachment_id,
+                output,
+            } => {
+                let (bytes, suggested_name) =
+                    client.download_attachment(&id, &attachment_id).await?;
+                let out_path = match output {
+                    Some(p) => p,
+                    None => {
+                        let safe = tl_core::sanitize_filename(
+                            suggested_name.as_deref().unwrap_or(&attachment_id),
+                        );
+                        std::path::PathBuf::from(safe)
+                    }
+                };
+                tokio::fs::write(&out_path, &bytes)
+                    .await
+                    .with_context(|| format!("failed to write {}", out_path.display()))?;
+                if args.json {
+                    print_json(&serde_json::json!({
+                        "issue_id": id,
+                        "attachment_id": attachment_id,
+                        "path": out_path.display().to_string(),
+                        "size_bytes": bytes.len(),
+                    }))?;
+                } else {
+                    println!(
+                        "Downloaded {} ({}) to {}",
+                        attachment_id,
+                        output::format_bytes(bytes.len() as u64),
+                        out_path.display()
+                    );
+                }
+            }
+            AttachAction::Delete { id, attachment_id } => {
+                client.delete_attachment(&id, &attachment_id).await?;
+                if args.json {
+                    print_json(&serde_json::json!({
+                        "deleted": attachment_id,
+                        "issue_id": id,
+                    }))?;
+                } else {
+                    println!("Deleted attachment {} from {}", attachment_id, id);
+                }
+            }
+        },
+
         Commands::Tree { id } => {
             let project = cfg.require_project()?;
             let graph = client.project_graph(project).await?;
